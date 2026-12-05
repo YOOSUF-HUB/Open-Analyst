@@ -52,6 +52,19 @@ class Settings(BaseSettings):
     preview_limit_default: int = Field(default=100)
     preview_limit_max: int = Field(default=500)
 
+    # Analysis engine limits
+    max_filter_conditions: int = Field(default=20)
+    max_group_by_columns: int = Field(default=5)
+    max_aggregations_per_request: int = Field(default=20)
+    max_correlation_columns: int = Field(default=50)
+    max_analysis_result_rows: int = Field(default=10_000)
+    max_sort_columns: int = Field(default=10)
+    # Serialized result rows are trimmed to stay under this many bytes.
+    max_analysis_result_bytes: int = Field(default=5_000_000)
+    analysis_query_timeout_seconds: float = Field(default=30.0, gt=0)
+    analysis_duckdb_memory_limit: str = Field(default="1GB")
+    analysis_duckdb_threads: int = Field(default=2, ge=1)
+
     @computed_field
     @property
     def max_upload_size_bytes(self) -> int:
