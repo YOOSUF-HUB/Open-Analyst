@@ -64,10 +64,12 @@ open-analyst/
 
 **Frontend** (`apps/frontend/src/`):
 - `components/` — Reusable UI components
+- `components/analysis/` — Analysis panel (workspace, history, results, charts; `forms/`)
 - `components/ui/` — shadcn/ui base components
-- `lib/` — Shared utilities (e.g., `cn()` helper)
+- `lib/` — Shared utilities (e.g., `cn()` helper; `analysis.ts` pure analysis helpers)
 - `pages/` — Page-level components
-- `services/` — API client functions
+- `services/` — API client functions (all HTTP goes through `services/api.ts`)
+- `types/` — API contract types mirroring the backend schemas
 - `test/` — Vitest test files
 
 **Backend** (`apps/backend/app/`):
@@ -220,14 +222,15 @@ docker compose down -v
 - CSV / XLSX upload with validation and local file storage
 - Dataset profiling, preview, quality checks and metadata persistence
 
-**Implemented (Phase 2 — Deterministic Analysis Engine, M1–M5):**
+**Implemented (Phase 2 — Deterministic Analysis Engine, M1–M6):**
 - Analysis request/response schemas and `analysis_records` table (M1)
 - Secure parameterised query builder and column/type validation (M2–M3)
 - DuckDB execution engine: filter, sort, aggregate, describe, correlate (M4)
 - Analysis API: submit, list, get, delete with persisted results (M5)
+- Frontend analysis panel: Data Explorer **Analysis** tab — operation forms,
+  result tables and charts, analysis history (M6)
 
 **NOT implemented yet — do not add prematurely:**
-- Frontend analysis panel (Phase 2, M6)
 - LLM integration and natural-language analysis (Phase 3)
 - LangGraph workflows (Phase 3+)
 - Background job infrastructure (no Redis/Celery)

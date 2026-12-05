@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Trash2, Loader2, AlertCircle } from "lucide-react";
+import { Trash2, Loader2, AlertCircle, BarChart3, FlaskConical } from "lucide-react";
+import { AnalysisWorkspace } from "@/components/analysis/AnalysisWorkspace";
 import { DatasetUpload } from "@/components/DatasetUpload";
 import { ExcelSheetSelector } from "@/components/ExcelSheetSelector";
 import { DatasetOverview } from "@/components/DatasetOverview";
@@ -14,6 +15,7 @@ import {
   getDatasetPreview,
   deleteDataset,
 } from "@/services/api";
+import { cn } from "@/lib/utils";
 import type { DatasetUploadResponse, PreviewResponse } from "@/types/dataset";
 
 type ExplorerState =
@@ -24,11 +26,38 @@ type ExplorerState =
   | { phase: "ready"; response: DatasetUploadResponse; preview: PreviewResponse }
   | { phase: "error"; message: string };
 
+type ReadyTab = "profile" | "analysis";
+
+const TABS: readonly { id: ReadyTab; label: string; icon: typeof BarChart3 }[] = [
+  { id: "profile", label: "Profile", icon: BarChart3 },
+  { id: "analysis", label: "Analysis", icon: FlaskConical },
+];
+
 export function DataExplorer() {
   const [state, setState] = useState<ExplorerState>({ phase: "idle" });
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [tab, setTab] = useState<ReadyTab>("profile");
+  // The workspace mounts on first visit and then stays mounted, so switching
+  // tabs keeps its drafts and result.
+  const [analysisOpened, setAnalysisOpened] = useState(false);
 
-  const handleUploadStart = () => setState({ phase: "uploading" });
+  const handleUploadStart = () => {
+    setTab("profile");
+    setAnalysisOpened(false);
+    setState({ phase: "uploading" });
+  };
+
+  const selectTab = (next: ReadyTab) => {
+    setTab(next);
+    if (next === "analysis") setAnalysisOpened(true);
+  };
+
+  const handleDatasetGone = () => {
+    setState({
+      phase: "error",
+      message: "This dataset no longer exists. Upload a file to continue.",
+    });
+  };
 
   const handleUploadSuccess = async (file: File) => {
     try {
@@ -176,31 +205,79 @@ export function DataExplorer() {
           </div>
         </div>
 
-        {/* Charts row */}
-        <div className="grid gap-6 lg:grid-cols-2">
-          <div className="rounded-lg border bg-card p-5">
-            <ColumnTypeChart metrics={profile.dataset} />
+        {/* Tabs */}
+        <div role="tablist" aria-label="Dataset views" className="flex gap-1 border-b">
+          {TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`tab-${id}`}
+              aria-selected={tab === id}
+              aria-controls={`panel-${id}`}
+              onClick={() => selectTab(id)}
+              className={cn(
+                "-mb-px flex items-center gap-1.5 border-b-2 px-4 py-2 text-sm transition-colors",
+                tab === id
+                  ? "border-primary font-medium text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div
+          role="tabpanel"
+          id="panel-profile"
+          aria-labelledby="tab-profile"
+          hidden={tab !== "profile"}
+          className="space-y-8"
+        >
+          {/* Charts row */}
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-lg border bg-card p-5">
+              <ColumnTypeChart metrics={profile.dataset} />
+            </div>
+            <div className="rounded-lg border bg-card p-5">
+              <MissingValuesChart columns={profile.columns} />
+            </div>
           </div>
+
+          {/* Quality warnings */}
+          {profile.quality_warnings.length > 0 && (
+            <div className="rounded-lg border bg-card p-5">
+              <DataQualityWarnings warnings={profile.quality_warnings} />
+            </div>
+          )}
+
+          {/* Column profile table */}
           <div className="rounded-lg border bg-card p-5">
-            <MissingValuesChart columns={profile.columns} />
+            <ColumnProfileTable columns={profile.columns} />
+          </div>
+
+          {/* Preview */}
+          <div className="rounded-lg border bg-card p-5">
+            <DatasetPreview preview={preview} />
           </div>
         </div>
 
-        {/* Quality warnings */}
-        {profile.quality_warnings.length > 0 && (
-          <div className="rounded-lg border bg-card p-5">
-            <DataQualityWarnings warnings={profile.quality_warnings} />
-          </div>
-        )}
-
-        {/* Column profile table */}
-        <div className="rounded-lg border bg-card p-5">
-          <ColumnProfileTable columns={profile.columns} />
-        </div>
-
-        {/* Preview */}
-        <div className="rounded-lg border bg-card p-5">
-          <DatasetPreview preview={preview} />
+        <div
+          role="tabpanel"
+          id="panel-analysis"
+          aria-labelledby="tab-analysis"
+          hidden={tab !== "analysis"}
+        >
+          {analysisOpened && (
+            <AnalysisWorkspace
+              key={response.dataset_id}
+              datasetId={response.dataset_id}
+              columns={profile.columns}
+              onDatasetGone={handleDatasetGone}
+            />
+          )}
         </div>
       </div>
     </div>
