@@ -3,6 +3,14 @@ from functools import lru_cache
 from pydantic import Field, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.schemas.analysis import (
+    MAX_AGGREGATIONS_CEILING,
+    MAX_CORRELATION_COLUMNS_CEILING,
+    MAX_FILTER_CONDITIONS_CEILING,
+    MAX_GROUP_BY_COLUMNS_CEILING,
+    MAX_SORT_COLUMNS_CEILING,
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -52,18 +60,21 @@ class Settings(BaseSettings):
     preview_limit_default: int = Field(default=100)
     preview_limit_max: int = Field(default=500)
 
-    # Analysis engine limits
-    max_filter_conditions: int = Field(default=20)
-    max_group_by_columns: int = Field(default=5)
-    max_aggregations_per_request: int = Field(default=20)
-    max_correlation_columns: int = Field(default=50)
-    max_analysis_result_rows: int = Field(default=10_000)
-    max_sort_columns: int = Field(default=10)
-    # Serialized result rows are trimmed to stay under this many bytes.
-    max_analysis_result_bytes: int = Field(default=5_000_000)
+    # Analysis engine limits.  Per-request limits can only tighten the
+    # structural ceilings in the request schemas, hence the ``le`` bounds.
+    max_filter_conditions: int = Field(default=20, ge=1, le=MAX_FILTER_CONDITIONS_CEILING)
+    max_group_by_columns: int = Field(default=5, ge=0, le=MAX_GROUP_BY_COLUMNS_CEILING)
+    max_aggregations_per_request: int = Field(default=20, ge=1, le=MAX_AGGREGATIONS_CEILING)
+    max_correlation_columns: int = Field(default=50, ge=2, le=MAX_CORRELATION_COLUMNS_CEILING)
+    max_analysis_result_rows: int = Field(default=10_000, ge=1)
+    max_sort_columns: int = Field(default=10, ge=1, le=MAX_SORT_COLUMNS_CEILING)
+    # The whole serialized AnalysisResult is kept under this many bytes.
+    max_analysis_result_bytes: int = Field(default=5_000_000, ge=1)
     analysis_query_timeout_seconds: float = Field(default=30.0, gt=0)
     analysis_duckdb_memory_limit: str = Field(default="1GB")
     analysis_duckdb_threads: int = Field(default=2, ge=1)
+    # Analyses executing at once in this process; further requests get 503.
+    max_concurrent_analyses: int = Field(default=2, ge=1)
 
     @computed_field
     @property

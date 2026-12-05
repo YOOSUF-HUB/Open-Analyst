@@ -15,7 +15,9 @@ from app.schemas.analysis import (
     AggregationSpec,
     AnalysisListResponse,
     AnalysisRecordResponse,
+    AnalysisRecordSummary,
     AnalysisRequest,
+    AnalysisResult,
     CorrelateRequest,
     DescribeRequest,
     FilterCondition,
@@ -304,9 +306,33 @@ def test_analysis_record_response_valid():
     assert resp.result is None
 
 
+_RESULT = {
+    "operation": "describe",
+    "columns": ["column", "mean"],
+    "rows": [["a", 3.5]],
+    "row_count": 1,
+    "truncated": False,
+    "truncation_reason": None,
+    "result_limit": None,
+    "execution_ms": 1.5,
+}
+
+
 def test_analysis_record_response_with_result():
-    resp = AnalysisRecordResponse(**_make_response(result={"mean": 3.5}, status="completed"))
-    assert resp.result == {"mean": 3.5}
+    resp = AnalysisRecordResponse(**_make_response(result=_RESULT, status="completed"))
+    assert isinstance(resp.result, AnalysisResult)
+    assert resp.result.rows == [["a", 3.5]]
+
+
+def test_analysis_record_response_rejects_untyped_result():
+    """M5: ``result`` is the engine's AnalysisResult, not an arbitrary dict."""
+    with pytest.raises(ValidationError):
+        AnalysisRecordResponse(**_make_response(result={"mean": 3.5}, status="completed"))
+
+
+def test_analysis_record_response_rejects_unknown_status():
+    with pytest.raises(ValidationError):
+        AnalysisRecordResponse(**_make_response(status="exploded"))
 
 
 def test_analysis_record_response_uuid_round_trip():
@@ -325,7 +351,97 @@ def test_analysis_record_response_string_uuid_accepted():
 
 def test_analysis_list_response_valid():
     dataset_id = uuid.uuid4()
-    record = AnalysisRecordResponse(**_make_response(dataset_id=dataset_id))
-    listing = AnalysisListResponse(dataset_id=dataset_id, records=[record], total=1)
+    summary = AnalysisRecordSummary(
+        record_id=uuid.uuid4(),
+        operation="describe",
+        status="completed",
+        created_at=datetime.now(tz=UTC),
+    )
+    listing = AnalysisListResponse(
+        dataset_id=dataset_id, records=[summary], total=1, limit=50, offset=0
+    )
     assert listing.total == 1
-    assert listing.records[0].dataset_id == dataset_id
+    assert listing.records[0].operation == "describe"
+    # List entries never carry result rows or request parameters.
+    assert "result" not in AnalysisRecordSummary.model_fields
+    assert "parameters" not in AnalysisRecordSummary.model_fields
+
+
+# ---------------------------------------------------------------------------
+# M5 structural ceilings (D8) and their consistency with Settings
+# ---------------------------------------------------------------------------
+
+
+def test_sort_columns_ceiling():
+    from app.schemas.analysis import MAX_SORT_COLUMNS_CEILING
+
+    SortRequest(columns=[SortColumn(column="a")] * MAX_SORT_COLUMNS_CEILING)
+    with pytest.raises(ValidationError):
+        SortRequest(columns=[SortColumn(column="a")] * (MAX_SORT_COLUMNS_CEILING + 1))
+
+
+@pytest.mark.parametrize("model", [DescribeRequest, CorrelateRequest])
+def test_column_list_ceiling(model):
+    from app.schemas.analysis import MAX_REQUEST_COLUMNS_CEILING
+
+    model(columns=[f"c{i}" for i in range(MAX_REQUEST_COLUMNS_CEILING)])
+    with pytest.raises(ValidationError):
+        model(columns=[f"c{i}" for i in range(MAX_REQUEST_COLUMNS_CEILING + 1)])
+
+
+def test_alias_length_ceiling():
+    AggregationSpec(function="SUM", column="x", alias="a" * 255)
+    with pytest.raises(ValidationError):
+        AggregationSpec(function="SUM", column="x", alias="a" * 256)
+
+
+def test_filter_string_value_ceiling():
+    from app.schemas.analysis import MAX_FILTER_STRING_LENGTH
+
+    FilterCondition(column="x", operator="eq", value="v" * MAX_FILTER_STRING_LENGTH)
+    with pytest.raises(ValidationError, match="at most"):
+        FilterCondition(column="x", operator="eq", value="v" * (MAX_FILTER_STRING_LENGTH + 1))
+
+
+def test_long_digit_string_not_coerced_past_ceiling():
+    """A huge numeric string must not bypass the cap by coercing to int."""
+    with pytest.raises(ValidationError):
+        FilterCondition(column="x", operator="eq", value="9" * 1001)
+
+
+def test_non_string_filter_values_unaffected_by_string_ceiling():
+    assert FilterCondition(column="x", operator="gt", value=10**30).value == 10**30
+    assert FilterCondition(column="x", operator="eq", value=True).value is True
+
+
+def test_default_settings_within_schema_ceilings():
+    from app.config import Settings
+    from app.schemas import analysis as s
+
+    settings = Settings(_env_file=None)
+    assert settings.max_filter_conditions <= s.MAX_FILTER_CONDITIONS_CEILING
+    assert settings.max_sort_columns <= s.MAX_SORT_COLUMNS_CEILING
+    assert settings.max_group_by_columns <= s.MAX_GROUP_BY_COLUMNS_CEILING
+    assert settings.max_aggregations_per_request <= s.MAX_AGGREGATIONS_CEILING
+    assert settings.max_correlation_columns <= s.MAX_CORRELATION_COLUMNS_CEILING
+    # A request cannot name more columns than a dataset may hold by default.
+    assert settings.max_dataset_columns == s.MAX_REQUEST_COLUMNS_CEILING
+
+
+@pytest.mark.parametrize(
+    ("field", "too_high"),
+    [
+        ("max_filter_conditions", 21),
+        ("max_sort_columns", 11),
+        ("max_group_by_columns", 6),
+        ("max_aggregations_per_request", 21),
+        ("max_correlation_columns", 201),
+        ("max_concurrent_analyses", 0),
+        ("max_analysis_result_rows", 0),
+    ],
+)
+def test_settings_cannot_exceed_schema_ceilings(field, too_high):
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: too_high})

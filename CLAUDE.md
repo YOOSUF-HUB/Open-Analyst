@@ -216,16 +216,26 @@ docker compose down -v
 - Alembic migration configuration
 - CI pipeline
 
+**Implemented (Phase 1):**
+- CSV / XLSX upload with validation and local file storage
+- Dataset profiling, preview, quality checks and metadata persistence
+
+**Implemented (Phase 2 — Deterministic Analysis Engine, M1–M5):**
+- Analysis request/response schemas and `analysis_records` table (M1)
+- Secure parameterised query builder and column/type validation (M2–M3)
+- DuckDB execution engine: filter, sort, aggregate, describe, correlate (M4)
+- Analysis API: submit, list, get, delete with persisted results (M5)
+
 **NOT implemented yet — do not add prematurely:**
-- File upload (Phase 1)
-- Dataset profiling (Phase 1)
-- LLM integration (Phase 2+)
+- Frontend analysis panel (Phase 2, M6)
+- LLM integration and natural-language analysis (Phase 3)
 - LangGraph workflows (Phase 3+)
+- Background job infrastructure (no Redis/Celery)
 - Authentication (Phase 4+)
 - Cloud deployment (Phase 7+)
 
 Before starting any new feature, verify which phase it belongs to and confirm
-Phase 0 acceptance criteria are still met.
+earlier phases' acceptance criteria are still met.
 
 ---
 

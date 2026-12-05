@@ -76,6 +76,7 @@ def client(db_session, tmp_upload_dir) -> Generator[TestClient, None, None]:
 
     with (
         patch("app.api.v1.routes.datasets.get_storage", return_value=storage),
+        patch("app.api.v1.routes.analyses.get_storage", return_value=storage),
         TestClient(app) as c,
     ):
         yield c

@@ -24,7 +24,8 @@ and persists the result in PostgreSQL for retrieval.
 - Correlation: Pearson only, numeric columns, pair-wise null exclusion
 - Aggregation functions: SUM, AVG, COUNT, MIN, MAX, MEDIAN, STDDEV, DISTINCT_COUNT
 - Result persistence and retrieval (GET previous analyses for a dataset)
-- FastAPI routes nested under `/api/v1/datasets/{dataset_id}/analyses`
+- FastAPI routes: submit/list nested under `/api/v1/datasets/{dataset_id}/analyses`;
+  get/delete at `/api/v1/analyses/{analysis_id}`
 - Frontend analysis panel
 - Documentation updates (all phase-numbering conflicts resolved)
 
@@ -63,14 +64,18 @@ Supported operators:
 
 ---
 
-## Planned Endpoints
+## Endpoints (Implemented in M5)
 
 ```
-POST   /api/v1/datasets/{dataset_id}/analyses          Submit analysis request
-GET    /api/v1/datasets/{dataset_id}/analyses          List all analyses for dataset
-GET    /api/v1/datasets/{dataset_id}/analyses/{id}     Get analysis result
-DELETE /api/v1/datasets/{dataset_id}/analyses/{id}     Delete analysis record
+POST   /api/v1/datasets/{dataset_id}/analyses   Submit and run an analysis
+GET    /api/v1/datasets/{dataset_id}/analyses   List a dataset's analyses (paginated, newest first)
+GET    /api/v1/analyses/{analysis_id}           Get one analysis with its result
+DELETE /api/v1/analyses/{analysis_id}           Delete one analysis record
 ```
+
+Get/delete use a flat path (decision D1 in the M5 review); the nested paths
+previously planned here were not implemented.  Full contract:
+[API_SPECIFICATION.md](../API_SPECIFICATION.md).
 
 ---
 
@@ -81,27 +86,29 @@ DELETE /api/v1/datasets/{dataset_id}/analyses/{id}     Delete analysis record
 | M1 | Schema and DB Foundation | Pydantic schemas, `AnalysisRecord` model, Alembic migration | Done |
 | M2 | Query Builder | Column validation, identifier quoting, parameterised SQL, allow-lists | Done |
 | M3 | Column Validation Layer | Validate requested columns against `profile_summary` | Done (type/limit gaps closed in M4) |
-| M4 | DuckDB Execution Engine | filter, sort, aggregate, describe, correlate operations | Done — awaiting review |
-| M5 | FastAPI Routes | 4 endpoints, result persistence, error handling | Not started |
+| M4 | DuckDB Execution Engine | filter, sort, aggregate, describe, correlate operations | Done |
+| M5 | FastAPI Routes | 4 endpoints, result persistence, error handling | Done — awaiting review |
 | M6 | Frontend Analysis Panel | Request builder UI, result display | Not started |
-| M7 | Documentation | All phase-numbering conflicts resolved, API spec updated | Partial |
+| M7 | Documentation | All phase-numbering conflicts resolved, API spec updated | Partial (API spec updated in M5) |
 
 ---
 
 ## Acceptance Criteria
 
-- [ ] All five operation types execute correctly against a profiled dataset
-- [ ] Descriptive statistics match Pandas/NumPy reference values
-- [ ] Pearson correlation matches NumPy reference values
-- [ ] Column names and values are never interpolated into raw SQL strings
-- [ ] An unknown column name returns 400, not a SQL error
-- [ ] A dataset with no numeric columns returns a clear error for describe/correlate
-- [ ] Results are persisted and retrievable by record ID
-- [ ] Deleting a dataset cascades to its analysis records
+- [x] All five operation types execute correctly against a profiled dataset
+- [x] Descriptive statistics match Pandas/NumPy reference values
+- [x] Pearson correlation matches NumPy reference values
+- [x] Column names and values are never interpolated into raw SQL strings
+- [x] An unknown column name returns 400, not a SQL error
+- [x] A dataset with no numeric columns returns a clear error (400) for describe/correlate
+- [x] Results are persisted and retrievable by record ID
+- [x] Deleting a dataset cascades to its analysis records
 - [ ] All CI checks pass — as configured in `.github/workflows/ci.yml`:
-      backend `ruff check`, `ruff format --check`, `pytest`; frontend
+      backend `ruff check`, `ruff format --check`, `pytest`; backend
+      PostgreSQL 16 job `pytest -m postgres tests/postgres`; frontend
       `tsc --noEmit`, `vitest` (`npm test`), `npm run build`.  No Python type
       checker (e.g. mypy) is configured; adding one would be a separate decision.
+      (Each check verified locally; not yet run in GitHub Actions — not pushed.)
 
 ---
 
@@ -119,9 +126,15 @@ DELETE /api/v1/datasets/{dataset_id}/analyses/{id}     Delete analysis record
 | `analysis_query_timeout_seconds` | 30 |
 | `analysis_duckdb_memory_limit` | `"1GB"` |
 | `analysis_duckdb_threads` | 2 |
+| `max_concurrent_analyses` | 2 |
 
-The request schemas also cap conditions (20), group-by columns (5) and
-aggregations (20) structurally; the settings above can only tighten those.
+The request schemas cap requests structurally (exceeding → 422): filter
+conditions 20, sort columns 10, group-by columns 5, aggregations 20,
+describe/correlate `columns` 200 (= default `max_dataset_columns`), names and
+aliases 255 characters, string filter values 1 000 characters.  The
+per-request settings can only tighten those ceilings: `Settings` rejects a
+larger value at startup.  All settings are environment variables (upper
+case) forwarded by `compose.yaml`.
 
 ---
 
@@ -137,7 +150,8 @@ app/services/analysis/
 ├── exceptions.py      — QueryBuilderError (request) + AnalysisEngineError (execution) families
 ├── query_builder.py   — BuiltQuery dataclass + five public build_* functions
 ├── dataset_loader.py  — M4: trusted dataset metadata → typed DataFrame
-└── engine.py          — M4: DuckDB execution, result shaping, resource bounds
+├── engine.py          — M4: DuckDB execution, result shaping, resource bounds
+└── records.py         — M5: API orchestration, transactions, status, concurrency
 ```
 
 ### Output type
@@ -229,7 +243,8 @@ AnalysisEngineError (Exception)          — str(exc) is always user-safe
 `QueryBuilderError` means the *request* is invalid for this dataset (M5 → 400).
 `AnalysisEngineError` means a valid request could not be executed.  Neither
 message contains SQL, file paths or stack traces; the underlying cause is
-chained on `__cause__` for server-side logging.  HTTP mapping is M5 work.
+chained on `__cause__` for server-side logging.  The HTTP mapping (M5) is
+in the FastAPI Analysis API section below.
 
 ---
 
@@ -237,14 +252,18 @@ chained on `__cause__` for server-side logging.  HTTP mapping is M5 work.
 
 **Location:** `apps/backend/app/services/analysis/engine.py`,
 `apps/backend/app/services/analysis/dataset_loader.py`.
-Independent of FastAPI — no routes or persistence (those are M5).
+Independent of FastAPI — routes and persistence are layered on top in M5.
 
 ### Entry points
 
 ```python
-execute_analysis(request, dataset: Dataset, *, storage=None, settings=None) -> AnalysisResult
+execute_analysis(request, dataset: DatasetSource, *, storage=None, settings=None) -> AnalysisResult
 execute_on_frame(request, profile: ProfileSummary, frame: pd.DataFrame, *, settings=None) -> AnalysisResult
-load_dataset(dataset: Dataset, *, storage=None, settings=None) -> LoadedDataset(frame, profile)
+load_dataset(dataset: DatasetSource, *, storage=None, settings=None) -> LoadedDataset(frame, profile)
+# M5 additions
+require_analysable(dataset: DatasetSource) -> ProfileSummary
+validate_analysis_request(request, profile, *, settings=None) -> None
+# DatasetSource: the Dataset ORM row or a frozen DatasetSnapshot
 ```
 
 ### Execution flow
@@ -407,7 +426,111 @@ Verified with `rel=1e-9`–`1e-12` tolerances against pandas/NumPy on a seeded
 - [x] Connections closed on success and on every failure path; no files written
 - [x] Original file and stored profile unchanged
 - [x] Typed, user-safe errors; no HTTP mapping (M5)
-- [ ] API routes, persistence, frontend — M5/M6, not implemented
+- [x] API routes and persistence — M5 (below)
+- [ ] Frontend — M6, not implemented
+
+---
+
+## FastAPI Analysis API (Milestone 5 — Implemented)
+
+**Files:** `app/api/v1/routes/analyses.py` (HTTP mapping only),
+`app/services/analysis/records.py` (orchestration).  Reuses the M2–M4
+builder, loader, engine, schemas and exceptions; M4 gained two additive
+public helpers only — `dataset_loader.require_analysable(dataset)` (the
+metadata checks `load_dataset` already ran, now callable on their own) and
+`engine.validate_analysis_request(request, profile, settings=…)` (runs the
+engine's own `_build_query` without executing).  `DatasetSnapshot` (frozen,
+deep-copied profile) lets the engine run without any session-bound object.
+
+### Submit lifecycle
+
+```
+POST body ─► Pydantic (422) ─► dataset exists? (404) ─► require_analysable (400/422)
+          ─► validate_analysis_request (400) ─► acquire slot (503 + Retry-After)
+          ─► INSERT running, COMMIT  ← TX-A; DatasetSnapshot taken before commit
+          ─► execute_analysis(snapshot)  ← no DB transaction open
+          ─► TX-B: reload record ─► completed + result | failed + message, COMMIT
+          ─► release slot (finally) ─► 201 / mapped error
+```
+
+| Stage | Failure | Record | HTTP |
+|---|---|---|---|
+| Body/path parsing | schema/limits | none | 422 |
+| Dataset lookup | missing | none | 404 |
+| Readiness | not `PROFILED`, no sheet | none | 400 |
+| Readiness | invalid stored profile, unsupported type | none | 422 |
+| Request validation | any `QueryBuilderError` | none | 400 |
+| Slot | none free | none | 503 |
+| Insert | dataset deleted meanwhile (FK) | none | 404 |
+| Insert | other DB error | none (rolled back) | 500 |
+| Execution | file missing/unreadable | `failed` | 404 |
+| Execution | unparseable / profile mismatch / ±Infinity | `failed` | 422 |
+| Execution | timeout | `failed` | 504 |
+| Execution | DuckDB error / overflow | `failed` | 500 |
+| Execution | unexpected exception | `failed` (generic message) | 500 |
+| TX-B | record or dataset deleted meanwhile | gone | 409 |
+| TX-B | commit of result fails | rolled back, then `failed` | 500 |
+| TX-B | DB also refuses the failure update | stays `running` (logged) | 500 |
+
+Failed responses after a record exists carry `X-Analysis-Record-Id`.  Every
+`detail` is the typed exception's user-safe `str()`; anything else becomes the
+generic 500 message, with the full exception logged server-side.
+
+### Transactions
+
+- TX-A and TX-B are short; no transaction is held while the file is read
+  and DuckDB runs (asserted in SQLite tests via `Session.in_transaction()`
+  and on PostgreSQL via `pg_stat_activity` — no "idle in transaction").
+- Result, status and `completed_at` are written in one commit.  On a failed
+  commit the session is rolled back before the failure update, so a partial
+  result is never persisted.
+- Status transitions are enforced (`running → completed | failed`;
+  terminal states are final).
+
+### Concurrency
+
+`max_concurrent_analyses` (default 2) sizes a process-wide
+`threading.BoundedSemaphore`, acquired non-blocking after validation and
+released in `finally`.  Rejected requests get 503 with `Retry-After: 5` and
+create no record.  Per process: with N uvicorn workers the effective cap is
+N × the setting.
+
+### Known limitations (M5)
+
+- **Stale `running` records** (decision D4, reconciliation deferred): a
+  process crash during execution, or a database outage that also prevents
+  recording the failure, leaves the record `running` indefinitely.  The
+  latter is logged with the record id.
+- No authentication or ownership: any client that can reach the API can
+  list, read and delete any dataset's analyses.
+- Results (≤ 5 MB each) accumulate with no retention policy.
+- The timeout bounds DuckDB only; file parsing before it is bounded by the
+  dataset size limits.  There is no overall HTTP request deadline.
+- `get_db()` creates a new SQLAlchemy engine per request (Phase 1 design);
+  M5's two commits per submit work correctly but pay that cost.
+- Timestamps are always serialised in UTC (`Z` suffix), whatever the
+  database session's time zone: the `UTCDateTime` column type converts
+  values read from PostgreSQL to UTC, and the response schemas'
+  serializers normalise again via `app/utils/timestamps.to_utc`.  Naive
+  datetimes are rejected, except from SQLite (test-only), whose values are
+  UTC by construction.
+
+### M5 acceptance criteria
+
+- [x] Four endpoints (flat get/delete, nested submit/list); handlers are sync `def`
+- [x] All five operations persist as `completed` with a typed `AnalysisResult` (CSV and XLSX)
+- [x] Validation, readiness and capacity rejections create no record
+- [x] Execution failures persist `failed` with a safe message; `X-Analysis-Record-Id` returned
+- [x] Every handled path ends `completed` or `failed`; crash case documented
+- [x] No DB transaction open during execution (SQLite + PostgreSQL tests)
+- [x] HTTP mapping as above; no SQL, paths, tracebacks or cell values in responses
+- [x] Paginated, newest-first list without result payloads
+- [x] Dataset deletion cascades; analysis deletion affects nothing else
+- [x] Truncated results persisted and returned unchanged
+- [x] Concurrency cap with 503 + `Retry-After`; slot always released
+- [x] Request ceilings in schemas, settings bounded by them
+- [x] PostgreSQL 16 suite (`tests/postgres`) and CI job
+- [x] compose forwards all analysis settings
 
 ## Dependencies
 
