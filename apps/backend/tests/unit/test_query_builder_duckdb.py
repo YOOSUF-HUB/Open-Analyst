@@ -5,20 +5,14 @@ These tests execute the SQL produced by the query builder against a real
 in-memory DuckDB instance to verify that generated SQL is syntactically
 valid and semantically correct.
 
-All tests are automatically skipped when DuckDB is not installed.
-DuckDB will be added as a dependency in Milestone 4 (Execution Engine);
-at that point these tests will activate and run as part of the CI suite.
-
-Usage once DuckDB is installed:
-    pip install duckdb>=1.1.0
-    pytest tests/unit/test_query_builder_duckdb.py -v
+DuckDB is a required runtime dependency (added in M4), so these tests are
+never skipped: a missing DuckDB is an import error, not a silent skip.
 """
 
 from __future__ import annotations
 
+import duckdb
 import pytest
-
-duckdb = pytest.importorskip("duckdb", reason="duckdb not installed (added in M4)")
 
 from app.schemas.analysis import (  # noqa: E402
     AggregateRequest,

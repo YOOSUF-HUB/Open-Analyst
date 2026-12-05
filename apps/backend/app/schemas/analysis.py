@@ -8,7 +8,7 @@ Operations supported:
   describe  — descriptive statistics for numeric columns
   correlate — Pearson correlation matrix for numeric columns
 
-Execution logic lives in app/services/analysis/ (implemented in later milestones).
+Execution logic lives in app/services/analysis/ (query_builder.py, engine.py).
 These schemas define the request/response contract and perform structural validation only.
 
 Filtering semantics (v1):
@@ -146,6 +146,38 @@ AnalysisRequest = Annotated[
 # ---------------------------------------------------------------------------
 # Response schemas
 # ---------------------------------------------------------------------------
+
+
+# A single result cell.  The engine converts every DuckDB value to one of
+# these (datetimes become ISO 8601 strings; NaN/Infinity become null).
+ResultValue = str | int | float | bool | None
+
+
+class AnalysisResult(BaseModel):
+    """Output of the execution engine — the same tabular shape for every operation.
+
+    filter / sort:  ``columns`` are the dataset's columns; one row per record.
+    aggregate:      group-by columns followed by aggregation aliases.
+    describe:       ``["column", "count", "mean", "median", "std", "min", "max",
+                    "q1", "q3"]``; one row per described column.
+    correlate:      ``["column", <c1>, <c2>, ...]``; a full symmetric Pearson
+                    matrix, one row per column.
+
+    ``rows`` are positional lists aligned with ``columns`` (not dicts), so
+    results with duplicate output names are represented faithfully.
+    """
+
+    operation: Literal["filter", "sort", "aggregate", "describe", "correlate"]
+    columns: list[str]
+    rows: list[list[ResultValue]]
+    row_count: int = Field(ge=0, description="Number of rows in `rows`.")
+    truncated: bool = Field(description="True when more rows existed than were returned.")
+    truncation_reason: Literal["row_limit", "byte_limit"] | None = None
+    result_limit: int | None = Field(
+        default=None,
+        description="Row limit applied to filter/sort/aggregate; null for describe/correlate.",
+    )
+    execution_ms: float = Field(ge=0)
 
 
 class AnalysisRecordResponse(BaseModel):

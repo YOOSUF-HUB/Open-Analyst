@@ -24,7 +24,9 @@ the query through DuckDB.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from app.schemas.analysis import (
     AggregateRequest,
@@ -98,6 +100,30 @@ _AGGREGATION_SQL: dict[str, str] = {
 # All valid aggregation function names (including DISTINCT_COUNT)
 _ALL_FUNCTIONS: frozenset[str] = frozenset({*_AGGREGATION_SQL, "DISTINCT_COUNT"})
 
+_ALL_LOGICAL_TYPES: frozenset[str] = frozenset(
+    {"numeric", "categorical", "text", "boolean", "datetime"}
+)
+
+# Logical types each aggregation function accepts.  Arithmetic functions are
+# numeric-only so that e.g. SUM over a text column is rejected here with a
+# clear message instead of failing (or silently coercing) inside DuckDB.
+_FUNCTION_TYPES: dict[str, frozenset[str]] = {
+    "SUM": frozenset({"numeric"}),
+    "AVG": frozenset({"numeric"}),
+    "MEDIAN": frozenset({"numeric"}),
+    "STDDEV": frozenset({"numeric"}),
+    "MIN": _ALL_LOGICAL_TYPES,
+    "MAX": _ALL_LOGICAL_TYPES,
+    "COUNT": _ALL_LOGICAL_TYPES,
+    "DISTINCT_COUNT": _ALL_LOGICAL_TYPES,
+}
+
+# Default request-size limits.  Callers normally pass the values from Settings.
+DEFAULT_MAX_FILTER_CONDITIONS = 20
+DEFAULT_MAX_SORT_COLUMNS = 10
+DEFAULT_MAX_GROUP_BY_COLUMNS = 5
+DEFAULT_MAX_AGGREGATIONS = 20
+
 # Descriptive statistics computed per numeric column.
 # {col} is replaced with the double-quoted identifier at build time.
 _DESCRIBE_STATS: list[tuple[str, str]] = [
@@ -110,6 +136,10 @@ _DESCRIBE_STATS: list[tuple[str, str]] = [
     ("q1", "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {col})"),
     ("q3", "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY {col})"),
 ]
+
+# Public, ordered stat names — the execution layer reshapes describe output
+# positionally using this order.
+DESCRIBE_STAT_NAMES: tuple[str, ...] = tuple(name for name, _ in _DESCRIBE_STATS)
 
 # Maximum alias length (characters)
 _MAX_ALIAS_LEN = 255
@@ -131,13 +161,17 @@ class BuiltQuery:
         Bound parameter values in the same order as the ``?`` placeholders.
         Contains only non-None primitives (str, int, float, bool).
     is_limited:
-        True when a LIMIT clause was added.  The execution layer should
-        compare actual row count to the limit and report truncation if equal.
+        True when a LIMIT clause was added.  To detect truncation reliably the
+        execution layer requests ``limit + 1`` rows and checks for the extra row.
+    target_columns:
+        For describe/correlate: the resolved column list, in the order the
+        SQL emits them.  Empty for other operations.
     """
 
     sql: str
     parameters: list[str | int | float | bool] = field(default_factory=list)
     is_limited: bool = False
+    target_columns: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +209,87 @@ def _validate_operator_for_type(operator: str, logical_type: str, column: str) -
             f"(logical type: '{logical_type}'). "
             f"Supported operators for this type: {sorted(valid)!r}"
         )
+
+
+def _check_limit(count: int, limit: int, what: str) -> None:
+    if count > limit:
+        raise ResourceLimitError(f"Too many {what}: {count} (maximum {limit}).")
+
+
+def _validate_value_for_type(
+    value: str | int | float | bool, logical_type: str, column: str
+) -> str | int | float | bool:
+    """Check a comparison value matches the column's logical type.
+
+    Returns the value to bind (datetimes are normalised to ISO text).  Doing
+    this here means a mismatched value is a clear validation error rather
+    than a DuckDB conversion error at execution time.
+    """
+    if logical_type == "numeric":
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ColumnTypeError(
+                f"Column '{column}' is numeric; the filter value must be a number, "
+                f"got {type(value).__name__!r}."
+            )
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ColumnTypeError(f"Filter value for column '{column}' must be a finite number.")
+        return value
+    if logical_type == "boolean":
+        if not isinstance(value, bool):
+            raise ColumnTypeError(
+                f"Column '{column}' is boolean; the filter value must be true or false, "
+                f"got {type(value).__name__!r}."
+            )
+        return value
+    if logical_type == "datetime":
+        if not isinstance(value, str):
+            raise ColumnTypeError(
+                f"Column '{column}' is a datetime; the filter value must be an ISO 8601 "
+                f"date or datetime string, got {type(value).__name__!r}."
+            )
+        try:
+            parsed = datetime.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise ColumnTypeError(
+                f"Filter value for datetime column '{column}' is not a valid ISO 8601 "
+                "date or datetime (e.g. '2024-01-31' or '2024-01-31T09:30:00')."
+            ) from exc
+        if parsed.tzinfo is not None:
+            raise ColumnTypeError(
+                f"Filter value for datetime column '{column}' must not include a timezone offset."
+            )
+        # Re-emit in canonical form so DuckDB's stricter cast always accepts
+        # it (fromisoformat also accepts compact forms like "20240131").
+        if parsed.hour == parsed.minute == parsed.second == parsed.microsecond == 0 and (
+            ":" not in value
+        ):
+            return parsed.date().isoformat()
+        return parsed.isoformat(sep=" ")
+    # categorical / text
+    if not isinstance(value, str):
+        raise ColumnTypeError(
+            f"Column '{column}' is {logical_type}; the filter value must be a string, "
+            f"got {type(value).__name__!r}."
+        )
+    return value
+
+
+def _resolve_numeric_targets(
+    requested: list[str] | None, column_types: dict[str, str], operation: str
+) -> list[str]:
+    if requested is None:
+        return [name for name, t in column_types.items() if t == "numeric"]
+    targets = list(requested)
+    if len(set(targets)) != len(targets):
+        raise QueryBuilderError(f"Duplicate column names in '{operation}' request.")
+    for col in targets:
+        _validate_column(col, column_types)
+        if column_types[col] != "numeric":
+            raise ColumnTypeError(
+                f"Column '{col}' has type '{column_types[col]}', "
+                f"but '{operation}' only supports numeric columns."
+            )
+    return targets
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +372,8 @@ def _build_condition_fragment(
         return f"{quoted_col} {sql_op}"
 
     # value is guaranteed non-None for all other operators
-    params.append(value)  # type: ignore[arg-type]
+    assert value is not None
+    params.append(_validate_value_for_type(value, logical_type, col))
     return f"{quoted_col} {sql_op}"
 
 
@@ -282,12 +398,14 @@ def build_filter_query(
     request: FilterRequest,
     profile: ProfileSummary,
     max_result_rows: int = 10_000,
+    max_filter_conditions: int = DEFAULT_MAX_FILTER_CONDITIONS,
 ) -> BuiltQuery:
     """Build ``SELECT * FROM dataset WHERE … LIMIT N`` from a FilterRequest.
 
     All condition values are returned as positional parameters — never
     interpolated into the SQL string.
     """
+    _check_limit(len(request.conditions), max_filter_conditions, "filter conditions")
     column_types = _get_column_types(profile)
     params: list[str | int | float | bool] = []
     clauses: list[str] = []
@@ -311,8 +429,10 @@ def build_sort_query(
     request: SortRequest,
     profile: ProfileSummary,
     max_result_rows: int = 10_000,
+    max_sort_columns: int = DEFAULT_MAX_SORT_COLUMNS,
 ) -> BuiltQuery:
     """Build ``SELECT * FROM dataset ORDER BY … LIMIT N`` from a SortRequest."""
+    _check_limit(len(request.columns), max_sort_columns, "sort columns")
     column_types = _get_column_types(profile)
     order_parts: list[str] = []
 
@@ -339,12 +459,21 @@ def build_aggregate_query(
     request: AggregateRequest,
     profile: ProfileSummary,
     max_result_rows: int = 10_000,
+    max_group_by_columns: int = DEFAULT_MAX_GROUP_BY_COLUMNS,
+    max_aggregations: int = DEFAULT_MAX_AGGREGATIONS,
 ) -> BuiltQuery:
     """Build a GROUP BY / aggregation query from an AggregateRequest.
 
     Generated SQL shape:
     ``SELECT <group_cols>, <agg_exprs> FROM dataset [GROUP BY <group_cols>] LIMIT N``
+
+    Grouped results are ordered by the group columns so output is
+    deterministic (DuckDB's hash aggregation order is not).
     """
+    _check_limit(len(request.group_by), max_group_by_columns, "group-by columns")
+    _check_limit(len(request.aggregations), max_aggregations, "aggregations")
+    if len(set(request.group_by)) != len(request.group_by):
+        raise QueryBuilderError("Duplicate column names in 'group_by'.")
     column_types = _get_column_types(profile)
     select_parts: list[str] = []
     group_cols: list[str] = []
@@ -361,6 +490,14 @@ def build_aggregate_query(
 
         if spec.function not in _ALL_FUNCTIONS:
             raise QueryBuilderError(f"Unknown aggregation function: {spec.function!r}")
+
+        col_type = column_types[spec.column]
+        if col_type not in _FUNCTION_TYPES[spec.function]:
+            raise ColumnTypeError(
+                f"Aggregation '{spec.function}' is not supported for column "
+                f"'{spec.column}' (logical type: '{col_type}'). "
+                f"'{spec.function}' requires a numeric column."
+            )
 
         # Determine and validate alias
         if spec.alias is not None:
@@ -385,7 +522,10 @@ def build_aggregate_query(
 
     if group_cols:
         group_by_sql = ", ".join(group_cols)
-        sql = f"SELECT {select_sql} FROM {_TABLE} GROUP BY {group_by_sql} LIMIT {max_result_rows}"
+        sql = (
+            f"SELECT {select_sql} FROM {_TABLE} GROUP BY {group_by_sql} "
+            f"ORDER BY {group_by_sql} LIMIT {max_result_rows}"
+        )
     else:
         sql = f"SELECT {select_sql} FROM {_TABLE} LIMIT {max_result_rows}"
 
@@ -406,23 +546,12 @@ def build_describe_query(
     named ``<col>_<stat>`` (e.g. ``age_mean``).
     """
     column_types = _get_column_types(profile)
-
-    if request.columns is not None:
-        target_cols = list(request.columns)
-        for col in target_cols:
-            _validate_column(col, column_types)
-            if column_types[col] != "numeric":
-                raise ColumnTypeError(
-                    f"Column '{col}' has type '{column_types[col]}', "
-                    "but 'describe' only supports numeric columns."
-                )
-    else:
-        target_cols = [name for name, t in column_types.items() if t == "numeric"]
-        if not target_cols:
-            raise QueryBuilderError(
-                "No numeric columns found in this dataset. "
-                "'describe' requires at least one numeric column."
-            )
+    target_cols = _resolve_numeric_targets(request.columns, column_types, "describe")
+    if not target_cols:
+        raise QueryBuilderError(
+            "No numeric columns found in this dataset. "
+            "'describe' requires at least one numeric column."
+        )
 
     select_parts: list[str] = []
     for col in target_cols:
@@ -434,7 +563,7 @@ def build_describe_query(
 
     select_sql = ", ".join(select_parts)
     sql = f"SELECT {select_sql} FROM {_TABLE}"
-    return BuiltQuery(sql=sql, parameters=[], is_limited=False)
+    return BuiltQuery(sql=sql, parameters=[], is_limited=False, target_columns=target_cols)
 
 
 def build_correlate_query(
@@ -451,18 +580,7 @@ def build_correlate_query(
     are targeted.  At least 2 numeric columns are required.
     """
     column_types = _get_column_types(profile)
-
-    if request.columns is not None:
-        target_cols = list(request.columns)
-        for col in target_cols:
-            _validate_column(col, column_types)
-            if column_types[col] != "numeric":
-                raise ColumnTypeError(
-                    f"Column '{col}' has type '{column_types[col]}', "
-                    "but 'correlate' only supports numeric columns."
-                )
-    else:
-        target_cols = [name for name, t in column_types.items() if t == "numeric"]
+    target_cols = _resolve_numeric_targets(request.columns, column_types, "correlate")
 
     if len(target_cols) < 2:
         raise QueryBuilderError(
@@ -489,4 +607,4 @@ def build_correlate_query(
 
     select_sql = ", ".join(select_parts)
     sql = f"SELECT {select_sql} FROM {_TABLE}"
-    return BuiltQuery(sql=sql, parameters=[], is_limited=False)
+    return BuiltQuery(sql=sql, parameters=[], is_limited=False, target_columns=target_cols)
