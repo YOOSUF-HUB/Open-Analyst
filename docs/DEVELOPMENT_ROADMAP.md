@@ -77,8 +77,8 @@ See [phases/PHASE_02.md](phases/PHASE_02.md) for full details.
 interprets, asks clarification questions, plans and explains; every number
 comes from the deterministic engine and is verified by code.
 
-**Status:** M1 (architecture and technical decisions) approved. Nothing is
-implemented yet.
+**Status:** M1 (architecture and technical decisions) approved. M2 (LLM
+provider layer) implemented, awaiting review. M3–M7 not started.
 
 **Milestones:**
 

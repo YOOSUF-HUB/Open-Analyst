@@ -291,17 +291,18 @@ deletes all of its analysis records (database `ON DELETE CASCADE`).
 
 ---
 
-## Phase 3 Endpoints (Planned — not implemented)
+## Phase 3 Endpoints
 
-Conversational analysis (LLM-backed). **None of these endpoints exist yet.**
-They replace the earlier `/sessions` proposal. The full design, including
+Conversational analysis (LLM-backed). Only `GET /assistant/status` (M2) is
+implemented; the conversation endpoints are planned. They replace the earlier
+`/sessions` proposal. The full design, including
 request and response shapes and error semantics, is in
 [phases/PHASE_03.md §12](phases/PHASE_03.md#12-api-design-planned-implemented-in-m2-m3-and-m5).
 This section is updated with the final contracts as each milestone lands.
 
 | Method | Path | Purpose | Milestone |
 |---|---|---|---|
-| GET | `/api/v1/assistant/status` | Whether the assistant is configured (provider and model; never secrets) | M2 |
+| GET | `/api/v1/assistant/status` | **Implemented (M2).** Whether the assistant is configured (see below) | M2 |
 | POST | `/api/v1/datasets/{dataset_id}/conversations` | Create a conversation for a profiled dataset | M3 |
 | GET | `/api/v1/datasets/{dataset_id}/conversations` | List a dataset's conversations | M3 |
 | GET | `/api/v1/conversations/{conversation_id}` | Conversation state, including the active turn | M3 |
@@ -313,6 +314,35 @@ This section is updated with the final contracts as each milestone lands.
 | POST | `/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel` | Cancel a turn before execution or between steps (idempotent) | M5 |
 | GET | `/api/v1/conversations/{conversation_id}/plans` | Plans with step status and analysis record ids | M5 |
 | GET | `/api/v1/plans/{plan_id}` | One plan with its tool invocations | M5 |
+
+### GET /api/v1/assistant/status (M2)
+
+Reports whether the LLM provider is configured. It never contacts the
+provider and never returns secrets.
+
+```json
+// 200
+{
+  "enabled": true,
+  "status": "ready",
+  "provider": "groq",
+  "model": "<GROQ_MODEL>",
+  "structured_mode": "auto",
+  "detail": null
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `true` only when `status` is `ready` |
+| `status` | `disabled` (`LLM_PROVIDER=disabled`, the default) · `ready` · `misconfigured` |
+| `provider` | `groq`, or the unsupported value configured; `null` when disabled |
+| `model` | The configured `GROQ_MODEL`; `null` when disabled or unset |
+| `structured_mode` | `auto`, `json_schema` or `json_object`; shows `json_object` once this process has fallen back from `json_schema` |
+| `detail` | When `misconfigured`, a safe explanation naming the missing settings (e.g. `"GROQ_API_KEY is not set."`); otherwise `null` |
+
+Always 200. The conversation endpoints (M3/M5) return 503 when the assistant
+is not `ready`.
 
 **Planned changes to existing endpoints:**
 

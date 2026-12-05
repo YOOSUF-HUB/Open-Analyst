@@ -204,12 +204,18 @@ request; Phase 3 M3 replaces this with one application-level engine (Q10).
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed and approved in M1, not implemented)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
-Nothing in this section exists in the code yet.
+Implemented so far (M2): the provider layer `app/services/llm` (protocol,
+environment credential resolver, Groq through one OpenAI-compatible adapter,
+structured output with one repair, retries and timeouts, typed errors, token
+accounting with an in-process daily budget, `FakeProvider`) and
+`GET /api/v1/assistant/status`. It is disabled by default
+(`LLM_PROVIDER=disabled`) and nothing else calls it yet. Everything else in
+this section (graph, conversations, tools, verification) is not implemented.
 
 LLMs interpret, plan and explain. Every number comes from the deterministic
 engine (Phase 2, extended in Phase 3 M4) and is checked by code before it is

@@ -1,6 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, computed_field
+from pydantic import Field, SecretStr, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.schemas.analysis import (
@@ -75,6 +76,22 @@ class Settings(BaseSettings):
     analysis_duckdb_threads: int = Field(default=2, ge=1)
     # Analyses executing at once in this process; further requests get 503.
     max_concurrent_analyses: int = Field(default=2, ge=1)
+
+    # LLM provider (Phase 3, M2).  ``disabled`` by default: the rest of the
+    # app is unaffected.  No model identifier is defaulted in code (Q18).
+    llm_provider: str = Field(default="disabled")
+    groq_api_key: SecretStr | None = Field(default=None)
+    groq_model: str = Field(default="")
+    groq_base_url: str = Field(default="https://api.groq.com/openai/v1")
+    llm_structured_output_mode: Literal["auto", "json_schema", "json_object"] = Field(
+        default="auto"
+    )
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    llm_max_output_tokens: int = Field(default=2000, ge=1)
+    llm_request_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    # Shared daily token budget across all callers; 0 = unlimited.
+    llm_daily_token_budget: int = Field(default=0, ge=0)
 
     @computed_field
     @property

@@ -48,6 +48,18 @@ services:
       ANALYSIS_DUCKDB_MEMORY_LIMIT: ${ANALYSIS_DUCKDB_MEMORY_LIMIT:-1GB}
       ANALYSIS_DUCKDB_THREADS: ${ANALYSIS_DUCKDB_THREADS:-2}
       MAX_CONCURRENT_ANALYSES: ${MAX_CONCURRENT_ANALYSES:-2}
+      # LLM provider (Phase 3) — disabled unless configured in .env.
+      # Secrets stay in the backend; never pass them to the frontend (no VITE_*).
+      LLM_PROVIDER: ${LLM_PROVIDER:-disabled}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_STRUCTURED_OUTPUT_MODE: ${LLM_STRUCTURED_OUTPUT_MODE:-auto}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-2000}
+      LLM_REQUEST_TIMEOUT_SECONDS: ${LLM_REQUEST_TIMEOUT_SECONDS:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      LLM_DAILY_TOKEN_BUDGET: ${LLM_DAILY_TOKEN_BUDGET:-0}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:

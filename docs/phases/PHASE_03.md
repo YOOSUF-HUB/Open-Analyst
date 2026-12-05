@@ -6,8 +6,13 @@
 >   approved and recorded in
 >   [PHASE_03_ARCHITECTURE_DECISIONS.md](../PHASE_03_ARCHITECTURE_DECISIONS.md)
 >   as Q1–Q20.
-> - **Nothing in this document is implemented yet:** no LLM integration, no
->   LangGraph, no Groq calls, no conversation API, no tables.
+> - **M2** (LLM provider layer) is implemented and awaiting review:
+>   `services/llm`, the LLM settings, `GET /assistant/status`, the scripted
+>   `FakeProvider`, the opt-in `llm_live` check, bounded dependency ranges
+>   and the Python lock files. The Groq model (U2) is still to be chosen
+>   with the live check.
+> - **Not implemented yet (M3–M7):** LangGraph, conversation tables and API,
+>   dataset context, tools, findings verification and the Assistant tab.
 > - Items still open are listed in the decisions file §5 (U1–U9).
 >
 > This file replaces the earlier "Phase 3 — Analytical Engine" draft, which
@@ -243,8 +248,12 @@ class CredentialResolver(Protocol):
 | Testing (Q12) | `FakeProvider` returns scripted Pydantic objects or raises scripted errors, injected through dependency overrides. CI never touches the network |
 | Future providers | `openai` (`OPENAI_API_KEY`, `OPENAI_MODEL`) and `ollama` (`OLLAMA_BASE_URL`, `OLLAMA_MODEL`) use the same adapter. The factory rejects them with `LLMConfigurationError` until each has passed the compatibility check (Ollama: Phase 6) |
 
-Planned settings (M2; environment variables. M2 also adds them to
-`.env.example` and to the backend `environment:` list in `compose.yaml`):
+Settings (environment variables). M2 implemented the provider settings
+(`LLM_PROVIDER` through `LLM_MAX_RETRIES`, plus `LLM_DAILY_TOKEN_BUDGET`) in
+`app/config.py`, `.env.example` and the backend `environment:` list in
+`compose.yaml`. The others are added by the milestone that first uses them:
+`LLM_CONTEXT_*` in M4, `CONVERSATION_*` and `MAX_CONCURRENT_CONVERSATION_TURNS`
+in M3/M5, `DB_POOL_*` in M3.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -1151,7 +1160,7 @@ Conventions match Phase 2:
 
 | Method | Path | Success | Milestone |
 |---|---|---|---|
-| GET | `/api/v1/assistant/status` | 200 `{enabled, status: disabled\|ready\|misconfigured, provider, model, structured_mode}` (no secrets) | M2 |
+| GET | `/api/v1/assistant/status` | 200 `{enabled, status: disabled\|ready\|misconfigured, provider, model, structured_mode, detail}` (no secrets; `detail` names missing settings) | M2 (implemented) |
 | POST | `/api/v1/datasets/{dataset_id}/conversations` | 201 `ConversationResponse` + `Location` | M3 |
 | GET | `/api/v1/datasets/{dataset_id}/conversations?limit&offset` | 200 `ConversationListResponse` (newest first) | M3 |
 | GET | `/api/v1/conversations/{conversation_id}` | 200 `ConversationResponse` (status, pending clarification, `active_turn`, last plan summary) | M3 |
@@ -1332,11 +1341,12 @@ Quality gates:
 
 ---
 
-## 16. Dependencies (planned; none installed in M1)
+## 16. Dependencies
 
 | Package | Milestone | Purpose | Version policy (Q16) |
 |---|---|---|---|
-| `openai` | M2 | HTTP client for Groq's OpenAI-compatible endpoint (and later OpenAI/Ollama) | Bounded range below the next major; locked for deployments |
+| `openai` | M2 (added: `>=3.65.0,<4.0`) | HTTP client for Groq's OpenAI-compatible endpoint (and later OpenAI/Ollama) | Bounded range below the next major; locked for deployments |
+| `httpx2` | M2 (moved from dev to runtime: `>=2.12.0,<3.0`) | The `openai` SDK's HTTP client; the adapter sets per-call timeouts with it | Bounded; locked |
 | `langgraph` | M5 | Graph orchestration (brings `langchain-core` transitively) | Bounded range below the next breaking release; locked |
 
 Not needed under the approved decisions:

@@ -9,6 +9,7 @@ from app.api.v1.router import api_router
 from app.config import get_settings
 from app.exceptions import unhandled_exception_handler
 from app.logging_config import configure_logging
+from app.services.llm.factory import close_shared_http_client
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     logger.info("Open Analyst API starting — environment=%s", settings.environment)
     yield
+    close_shared_http_client()
     logger.info("Open Analyst API shutting down")
 
 
