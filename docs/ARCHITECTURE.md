@@ -159,9 +159,11 @@ apps/backend/app/
   yet covered.
 
 **Future additions:**
-- LangGraph workflow orchestration (Phase 3+).
-- File upload endpoints with Cloudflare R2 (Phase 7+).
-- Authentication middleware (Phase 4+).
+- LangGraph workflow orchestration and the LLM provider layer (Phase 3 —
+  see the AI Orchestration section below; not implemented).
+- Dataset file storage on Cloudflare R2 (Phase 7; uploads use local storage today).
+- Authentication middleware and guest sessions (Phase 7; the ownership model
+  is designed in Phase 3 — see PHASE_03.md §5.3).
 
 ---
 
@@ -178,7 +180,11 @@ migrations; the main suite uses in-memory SQLite.
 All schema changes must be tracked as versioned migration files.
 
 **Future entities (planned, not yet implemented):**
-- `analysis_sessions` — conversational analysis sessions (Phase 3)
+- Phase 3 (approved design, M3): `conversations` (exactly one guest or user
+  owner), `conversation_turns`, `conversation_messages`, `analysis_plans`,
+  `tool_invocations`, `llm_calls`, `llm_usage_daily`, and
+  `analysis_records.origin` + `conversation_id` — see
+  [phases/PHASE_03.md](phases/PHASE_03.md) §7.
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
@@ -188,39 +194,72 @@ See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
 **Frontend → Backend:** HTTP REST over `VITE_API_BASE_URL` (default: `http://localhost:8000`).
 
-**Backend → Database:** SQLAlchemy connection pool (pool_size=5, max_overflow=10).
+**Backend → Database:** SQLAlchemy (psycopg2), pool_size=5, max_overflow=10.
 Connection string built from `POSTGRES_*` environment variables.
+Known limitation: `get_db()` currently creates a new engine (and pool) per
+request; Phase 3 M3 replaces this with one application-level engine (Q10).
 
 **Inter-service (Docker):** Services communicate via Docker Compose service names
 (e.g., backend connects to `postgres:5432`).
 
 ---
 
-## Future AI Orchestration Architecture (Phase 3+)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2)
 
-The planned architecture keeps LLMs in the planning and interpretation layer
-only — all numerical calculations are performed by deterministic tools.
+Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
+(Q1–Q20), alternatives and remaining open items:
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
+Implemented so far (M2): the provider layer `app/services/llm` (protocol,
+environment credential resolver, Groq through one OpenAI-compatible adapter,
+structured output with one repair, retries and timeouts, typed errors, token
+accounting with an in-process daily budget, `FakeProvider`) and
+`GET /api/v1/assistant/status`. It is disabled by default
+(`LLM_PROVIDER=disabled`) and nothing else calls it yet. Everything else in
+this section (graph, conversations, tools, verification) is not implemented.
+
+LLMs interpret, plan and explain. Every number comes from the deterministic
+engine (Phase 2, extended in Phase 3 M4) and is checked by code before it is
+shown. The graph coordinates; it never calculates.
 
 ```
-User Message
-     │
-     ▼
-LangGraph Orchestrator
-     │
-     ├─── Planner LLM (plan analysis steps)
-     │
-     ├─── Tool Executor
-     │         ├── DuckDB (SQL analytics)
-     │         ├── Pandas / Polars (data wrangling)
-     │         ├── SciPy / Statsmodels (statistics)
-     │         └── Scikit-learn (machine learning)
-     │
-     └─── Interpreter LLM (explain results in natural language)
+User message ─► POST /conversations/{id}/messages ─► conversation.turns
+                                                        │ (owner check, lease, idempotency,
+                                                        │  cancellation flag, daily budget)
+                                                        ▼
+                               LangGraph StateGraph (fixed nodes, bounded)
+   load context ─► understand (LLM) ─► clarify? ─► plan (LLM) ─► validate (code)
+        ─► persist plan ─► execute (code: ToolExecutor ─► analysis.records.submit_analysis ─► DuckDB)
+        ─► interpret (LLM ─► Findings with evidence refs) ─► verify (code) ─► compose (code)
+                                                        │
+                services/llm: LLMProvider protocol (structured output only) + CredentialResolver
+                one adapter on the OpenAI Python SDK: Groq now; OpenAI and Ollama later
 ```
 
-LLM providers will be abstracted behind a common interface supporting:
-- OpenAI-compatible APIs
-- Ollama (local inference)
+Approved key decisions:
+
+- **Application tables only (Q1, Q14).** Conversations, turns, messages,
+  plans, tool invocations and LLM-call metadata live in our own tables. Each
+  turn runs the graph from `START` to `END`. There is no LangGraph
+  checkpointer and no psycopg 3. Leases, idempotency keys and stale-turn
+  recovery live in the database.
+- **Groq for development (Q18).** It is configured with `LLM_PROVIDER=groq`,
+  `GROQ_API_KEY` and `GROQ_MODEL`; no model id is hard-coded. CI uses a
+  scripted fake provider.
+- **Structured plans, not native tool calling.** Plans are validated by the
+  Phase 2 validators, then run automatically. They are shown to the user and
+  can be cancelled (Q4, Q20).
+- **In-process tool calls.** Tools call the analysis service directly, never
+  the API over HTTP. Assistant analyses are `analysis_records` rows with
+  `origin = 'assistant'` and a `conversation_id`, and they are deleted with
+  their conversation (Q7, Q17).
+- **Minimal dataset context (Q6).** Metadata and profile statistics only; no
+  raw categorical values or sample rows by default.
+- **Synchronous turns (Q3),** with no Redis or Celery. This depends on the
+  hosting timeout being verified (Phase 7).
+- **Assistant off by default.** With `LLM_PROVIDER=disabled`, Phases 0–2 are
+  unaffected.
+
+Statistical tests are in the backlog, and machine learning is Phase 5.
 
 ---
 

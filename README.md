@@ -7,15 +7,22 @@ Open-source AI Data Analyst — turn raw data into meaningful insights using con
 Open Analyst lets you upload datasets, describe what you want to understand, and receive
 statistics, visualizations, and plain-language insights — all without writing code.
 
-Powered by deterministic analytical tools and guided by an LLM-based orchestration layer,
-Open Analyst keeps numerical results accurate while making analysis accessible to everyone.
+All numbers come from deterministic analytical tools. An LLM-based
+orchestration layer (planned for Phase 3) will interpret requests and explain
+results, but never computes the values itself.
 
 ## Status
 
-**Phase 0 — Project Foundation** (current)
+| Phase | Name | Status |
+|---|---|---|
+| 0 | Project Foundation | Complete |
+| 1 | Data Ingestion (CSV/XLSX upload, profiling, preview) | Complete |
+| 2 | Deterministic Analysis Engine (filter, sort, aggregate, describe, correlate; Analysis tab) | Complete |
+| 3 | Conversational Analysis & LLM Integration | **Current** — architecture approved (M1); LLM provider layer implemented (M2, in review); conversations not implemented yet |
 
-The project foundation is in place. The core stack (FastAPI, React, PostgreSQL) is running.
-Analysis features will be introduced in Phase 1 and beyond.
+What works today: upload a CSV or Excel file, review its profile and data
+quality, and run deterministic analyses with tables and charts. Natural-language
+analysis (the LLM assistant) is planned for Phase 3 and is **not** available yet.
 
 See [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) for the full roadmap.
 
@@ -30,7 +37,7 @@ See [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) for the full road
 
 ```bash
 # Clone the repository
-git clone https://github.com/yoosufahamed/Open-Analyst.git
+git clone https://github.com/YOOSUF-HUB/Open-Analyst.git
 cd Open-Analyst
 
 # Configure environment
@@ -72,6 +79,8 @@ open-analyst/
 | [DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | Database design |
 | [API_SPECIFICATION.md](docs/API_SPECIFICATION.md) | API reference |
 | [DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Development phases |
+| [phases/PHASE_03.md](docs/phases/PHASE_03.md) | Current phase design (Phase 3) |
+| [PHASE_03_ARCHITECTURE_DECISIONS.md](docs/PHASE_03_ARCHITECTURE_DECISIONS.md) | Phase 3 approved decisions |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide |
 | [CLAUDE.md](CLAUDE.md) | AI assistant context (for Claude Code) |
 
@@ -79,9 +88,10 @@ open-analyst/
 
 | Layer | Technology |
 |---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui |
-| Backend | Python, FastAPI, Pydantic, SQLAlchemy |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Apache ECharts |
+| Backend | Python, FastAPI, Pydantic, SQLAlchemy, DuckDB (analysis engine) |
 | Database | PostgreSQL |
+| AI (planned, Phase 3) | LangGraph, OpenAI Python SDK with Groq's OpenAI-compatible API |
 | Infrastructure | Docker, Docker Compose |
 | CI | GitHub Actions |
 

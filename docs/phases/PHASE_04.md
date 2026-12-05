@@ -1,9 +1,13 @@
-# Phase 4 — Reports and Follow-ups
+# Phase 4 — Reports and Export
+
+> **Scope change (Phase 3 M1, decision Q8):** basic conversational follow-up
+> questions are delivered in Phase 3. Phase 4 keeps reports, export and full
+> session timelines, building on Phase 3 conversations.
 
 ## Objective
 
-Generate readable AI-narrated reports from analysis results.
-Support conversational follow-up questions within a session.
+Generate readable AI-narrated reports from verified analysis results, and
+export them.
 
 ---
 
@@ -11,13 +15,13 @@ Support conversational follow-up questions within a session.
 
 ### In Scope
 - AI-generated report narratives from analysis results
-- Full analysis session history (questions, results, narratives)
-- Follow-up question handling (new analysis steps in existing session)
+- Full conversation timelines (questions, results, narratives)
 - Report export (Markdown, PDF)
 
 ### Out of Scope
 - Machine learning (Phase 5)
-- Authentication (later phase)
+- Basic follow-up questions (delivered in Phase 3)
+- Authentication (Phase 7)
 
 ---
 
@@ -25,17 +29,15 @@ Support conversational follow-up questions within a session.
 
 - [ ] Implement report generation workflow (LangGraph)
 - [ ] Add narrative generation for each result type
-- [ ] Implement follow-up question detection and routing
 - [ ] Add report export (Markdown format, PDF via headless renderer)
 - [ ] Add frontend report view with structured sections
-- [ ] Add session history timeline in frontend
+- [ ] Add conversation timeline view in frontend
 
 ---
 
 ## Acceptance Criteria
 
 - [ ] Generated reports accurately describe the analysis results
-- [ ] Follow-up questions trigger additional analysis steps
 - [ ] Exported Markdown is well-structured and readable
-- [ ] Session history is complete and correctly ordered
+- [ ] Conversation timelines are complete and correctly ordered
 - [ ] No numerical values are fabricated by the LLM

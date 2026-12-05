@@ -1,5 +1,8 @@
 # Phase 2 — Deterministic Analysis Engine
 
+> **Status:** Complete. M1–M6 are merged into `main` (last: PR #4, merge
+> `751f114`), and CI passed on `main` (GitHub Actions run 47539158357).
+
 ## Objective
 
 Build a deterministic, SQL-backed analytical engine that can execute structured
@@ -88,8 +91,8 @@ previously planned here were not implemented.  Full contract:
 | M3 | Column Validation Layer | Validate requested columns against `profile_summary` | Done (type/limit gaps closed in M4) |
 | M4 | DuckDB Execution Engine | filter, sort, aggregate, describe, correlate operations | Done |
 | M5 | FastAPI Routes | 4 endpoints, result persistence, error handling | Done |
-| M6 | Frontend Analysis Panel | Request builder UI, result display | Done — M6.1–M6.7 implemented and verified in the browser against Docker Compose (awaiting review; not yet merged) |
-| M7 | Documentation | All phase-numbering conflicts resolved, API spec updated | Partial (API spec updated in M5) |
+| M6 | Frontend Analysis Panel | Request builder UI, result display | Done — M6.1–M6.7 implemented, verified in the browser against Docker Compose, merged (PR #4) |
+| M7 | Documentation | All phase-numbering conflicts resolved, API spec updated | Done (API spec updated in M5; phase numbering and project docs synchronised in Phase 3 M1) |
 
 ---
 
@@ -103,12 +106,12 @@ previously planned here were not implemented.  Full contract:
 - [x] A dataset with no numeric columns returns a clear error (400) for describe/correlate
 - [x] Results are persisted and retrievable by record ID
 - [x] Deleting a dataset cascades to its analysis records
-- [ ] All CI checks pass — as configured in `.github/workflows/ci.yml`:
+- [x] All CI checks pass — as configured in `.github/workflows/ci.yml`:
       backend `ruff check`, `ruff format --check`, `pytest`; backend
       PostgreSQL 16 job `pytest -m postgres tests/postgres`; frontend
       `tsc --noEmit`, `vitest` (`npm test`), `npm run build`.  No Python type
       checker (e.g. mypy) is configured; adding one would be a separate decision.
-      (Each check verified locally; not yet run in GitHub Actions — not pushed.)
+      (Passed in GitHub Actions on `main`, run 47539158357.)
 
 ---
 

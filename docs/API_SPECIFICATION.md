@@ -291,13 +291,65 @@ deletes all of its analysis records (database `ON DELETE CASCADE`).
 
 ---
 
-## Phase 3 Endpoints (Planned)
+## Phase 3 Endpoints
 
-Conversational analysis sessions (LLM-backed). Phase 3 scope.
+Conversational analysis (LLM-backed). Only `GET /assistant/status` (M2) is
+implemented; the conversation endpoints are planned. They replace the earlier
+`/sessions` proposal. The full design, including
+request and response shapes and error semantics, is in
+[phases/PHASE_03.md §12](phases/PHASE_03.md#12-api-design-planned-implemented-in-m2-m3-and-m5).
+This section is updated with the final contracts as each milestone lands.
 
+| Method | Path | Purpose | Milestone |
+|---|---|---|---|
+| GET | `/api/v1/assistant/status` | **Implemented (M2).** Whether the assistant is configured (see below) | M2 |
+| POST | `/api/v1/datasets/{dataset_id}/conversations` | Create a conversation for a profiled dataset | M3 |
+| GET | `/api/v1/datasets/{dataset_id}/conversations` | List a dataset's conversations | M3 |
+| GET | `/api/v1/conversations/{conversation_id}` | Conversation state, including the active turn | M3 |
+| DELETE | `/api/v1/conversations/{conversation_id}` | Delete a conversation and its assistant analyses | M3 |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | Message history | M3 |
+| POST | `/api/v1/conversations/{conversation_id}/messages` | Send a message; runs one synchronous turn (`client_message_id` for idempotency) | M5 |
+| POST | `/api/v1/conversations/{conversation_id}/clarifications/{clarification_id}/answers` | Answer clarification questions | M5 |
+| GET | `/api/v1/conversations/{conversation_id}/turns/{turn_id}` | Turn status, progress and plan (polled while a turn runs) | M5 |
+| POST | `/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel` | Cancel a turn before execution or between steps (idempotent) | M5 |
+| GET | `/api/v1/conversations/{conversation_id}/plans` | Plans with step status and analysis record ids | M5 |
+| GET | `/api/v1/plans/{plan_id}` | One plan with its tool invocations | M5 |
+
+### GET /api/v1/assistant/status (M2)
+
+Reports whether the LLM provider is configured. It never contacts the
+provider and never returns secrets.
+
+```json
+// 200
+{
+  "enabled": true,
+  "status": "ready",
+  "provider": "groq",
+  "model": "<GROQ_MODEL>",
+  "structured_mode": "auto",
+  "detail": null
+}
 ```
-POST /api/v1/sessions                      Create analysis session
-GET  /api/v1/sessions/{id}                 Get session state
-POST /api/v1/sessions/{id}/messages        Send user message
-GET  /api/v1/sessions/{id}/messages        Get message history
-```
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `true` only when `status` is `ready` |
+| `status` | `disabled` (`LLM_PROVIDER=disabled`, the default) · `ready` · `misconfigured` |
+| `provider` | `groq`, or the unsupported value configured; `null` when disabled |
+| `model` | The configured `GROQ_MODEL`; `null` when disabled or unset |
+| `structured_mode` | `auto`, `json_schema` or `json_object`; shows `json_object` once this process has fallen back from `json_schema` |
+| `detail` | When `misconfigured`, a safe explanation naming the missing settings (e.g. `"GROQ_API_KEY is not set."`); otherwise `null` |
+
+Always 200. The conversation endpoints (M3/M5) return 503 when the assistant
+is not `ready`.
+
+**Planned changes to existing endpoints:**
+
+- **M3:** analysis responses gain `origin` (`manual` | `assistant`) and
+  `conversation_id` (additive).
+- **M4:** `aggregate`, `describe` and `correlate` requests accept optional
+  `filters`, and `aggregate` accepts `time_bucket` (`month` | `quarter`) for a
+  datetime group-by column (additive).
+
+Assistant results are read through the existing `GET /api/v1/analyses/{analysis_id}`.

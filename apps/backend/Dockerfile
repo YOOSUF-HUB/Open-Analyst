@@ -7,10 +7,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml .
-RUN pip install --no-cache-dir -e ".[dev]"
+# Locked, hashed dependencies (decision Q16); regenerate with
+# scripts/lock-backend-deps.sh after changing pyproject.toml.
+COPY requirements-dev.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements-dev.lock
 
 COPY . .
+RUN pip install --no-cache-dir --no-deps -e .
 
 EXPOSE 8000
 

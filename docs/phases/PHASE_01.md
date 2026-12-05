@@ -1,5 +1,10 @@
 # Phase 1 — Data Ingestion
 
+> **Status:** Complete. As delivered: upload (`POST /api/v1/datasets/upload`,
+> CSV and XLSX), sheet selection, profile, preview, metadata and delete. The
+> dataset listing endpoint and `.xls` support below were not delivered; see
+> `docs/API_SPECIFICATION.md` for the implemented endpoints.
+
 ## Objective
 
 Allow users to upload CSV and Excel datasets. Store file metadata in PostgreSQL.

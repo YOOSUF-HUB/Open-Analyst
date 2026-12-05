@@ -6,12 +6,12 @@
 |---|---|---|---|
 | 0 | Project Foundation | Infrastructure, CI, health endpoints | Complete |
 | 1 | Data Ingestion | File upload, storage, schema detection | Complete |
-| 2 | Deterministic Analysis Engine | Filtering, sorting, aggregation, statistics, correlation | In Progress |
-| 3 | Conversational Analysis | LLM integration, sessions, NLP planning | Planned |
-| 4 | Reports and Follow-ups | AI narratives, follow-up questions | Planned |
+| 2 | Deterministic Analysis Engine | Filtering, sorting, aggregation, statistics, correlation | Complete |
+| 3 | Conversational Analysis | LLM integration, conversations, clarification, verified findings | **Current** (M1 architecture approved; implementation not started) |
+| 4 | Reports and Export | AI report narratives, export, session timelines | Planned |
 | 5 | Advanced Analytics | ML, forecasting, feature analysis | Planned |
 | 6 | Self-Hosted Support | Ollama, full self-hosting | Planned |
-| 7 | Public Release | Cloud deployment, auth, demo | Planned |
+| 7 | Public Release | Cloud deployment, auth, guest sessions, demo, BYOK | Planned |
 
 ---
 
@@ -35,13 +35,16 @@ See [phases/PHASE_00.md](phases/PHASE_00.md) for full details.
 
 **Goal:** Allow users to upload CSV and Excel files and persist them.
 
-**Deliverables:**
-- File upload endpoint (CSV, XLSX, XLS)
+**Delivered:**
+- File upload endpoint (CSV, XLSX), with sheet selection for multi-sheet workbooks
 - File validation (size limits, format detection)
-- Dataset metadata storage in PostgreSQL
-- Basic schema/column type detection
-- Dataset listing and deletion
-- File storage (local or Cloudflare R2)
+- Dataset metadata and profile storage in PostgreSQL
+- Column type detection, profiling, preview and data-quality warnings
+- Dataset deletion
+- Local file storage
+
+**Not delivered in Phase 1:** a dataset listing endpoint (`GET /datasets`) and
+legacy `.xls` support. Cloudflare R2 storage is Phase 7.
 
 See [phases/PHASE_01.md](phases/PHASE_01.md) for full details.
 
@@ -53,46 +56,56 @@ See [phases/PHASE_01.md](phases/PHASE_01.md) for full details.
 Users submit structured JSON requests; the engine executes them against the
 uploaded dataset using DuckDB in-process and persists results in PostgreSQL.
 
+**Status:** Complete (M1–M6 merged; PR #4, CI green on `main`).
+
 **Deliverables:**
 - Pydantic v2 request/response schemas (discriminated union on `operation`)
 - `analysis_records` PostgreSQL table (JSONB result payload)
 - DuckDB in-process execution engine (filtering, sorting, aggregation, statistics, correlation)
 - Security-first query builder (column allowlist from profile, parameterised values)
-- FastAPI routes nested under `/api/v1/datasets/{dataset_id}/analyses`
-- Frontend analysis panel
+- FastAPI routes: submit/list nested under `/api/v1/datasets/{dataset_id}/analyses`, get/delete at `/api/v1/analyses/{analysis_id}`
+- Frontend analysis panel (Data Explorer **Analysis** tab)
 - Documentation updates
 
 See [phases/PHASE_02.md](phases/PHASE_02.md) for full details.
 
 ---
 
-## Phase 3 — Conversational Analysis & LLM Integration
+## Phase 3 — Conversational Analysis & LLM Integration (current)
 
-**Goal:** Introduce the LLM layer. Allow users to describe analytical objectives
-in natural language and receive AI-generated clarification and planning.
-Builds on the deterministic engine from Phase 2.
+**Goal:** Let users describe analytical objectives in natural language. The LLM
+interprets, asks clarification questions, plans and explains; every number
+comes from the deterministic engine and is verified by code.
 
-**Deliverables:**
-- LLM provider abstraction (OpenAI-compatible API)
-- Analysis session management
-- Natural language objective parsing
-- Clarification question generation
-- Session state persistence
-- LangGraph workflow orchestration
+**Status:** M1 (architecture and technical decisions) approved. M2 (LLM
+provider layer) implemented, awaiting review. M3–M7 not started.
 
-See [phases/PHASE_03.md](phases/PHASE_03.md) for full details.
+**Milestones:**
+
+| # | Scope |
+|---|---|
+| M1 | Architecture design and technical decisions |
+| M2 | LLM provider abstraction and configuration (Groq via the OpenAI Python SDK; scripted fake for tests) |
+| M3 | Conversation persistence and database foundation (incl. the application-level connection pool) |
+| M4 | Deterministic engine extensions (filtered operations, month/quarter grouping), dataset context, tool layer and validation — testable without an LLM |
+| M5 | LangGraph workflow and conversation API (clarification, plans, cancellation, follow-ups) |
+| M6 | Conversational frontend integration (Assistant tab) |
+| M7 | Evaluation, security and final verification |
+
+See [phases/PHASE_03.md](phases/PHASE_03.md) and
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
 
 ---
 
-## Phase 4 — Reports and Follow-ups
+## Phase 4 — Reports and Export
 
-**Goal:** Produce readable reports and support conversational follow-ups.
+**Goal:** Produce readable reports from conversations and analyses.
+(Basic follow-up questions moved to Phase 3.)
 
 **Deliverables:**
-- AI-generated report narratives
-- Full analysis session history
-- Follow-up question handling
-- Result export (PDF, Markdown)
+- AI-generated report narratives (verified against stored results)
+- Full analysis session timelines
+- Result and report export (Markdown, PDF)
 
 See [phases/PHASE_04.md](phases/PHASE_04.md) for full details.
 
@@ -117,7 +130,8 @@ See [phases/PHASE_05.md](phases/PHASE_05.md) for full details.
 **Goal:** Make Open Analyst fully runnable on local hardware with Ollama.
 
 **Deliverables:**
-- Ollama integration for local LLM inference
+- Ollama as a validated provider through the Phase 3 provider abstraction
+  (OpenAI-compatible `/v1` endpoint)
 - Offline-capable Docker Compose configuration
 - Self-hosting documentation
 
@@ -132,9 +146,9 @@ See [phases/PHASE_06.md](phases/PHASE_06.md) for full details.
 **Deliverables:**
 - Vercel frontend deployment
 - Render backend deployment
-- Supabase database + authentication
+- Supabase database + authentication, guest sessions and guest-to-account claiming
 - Cloudflare R2 file storage
-- Public demo with rate limiting
-- User API key support
+- Public demo with rate limiting and a shared inference budget
+- Optional bring-your-own API key (through the Phase 3 credential-resolver boundary)
 
 See [phases/PHASE_07.md](phases/PHASE_07.md) for full details.

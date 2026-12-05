@@ -24,3 +24,7 @@ def configure_logging() -> None:
     # Quieten noisy third-party loggers
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+    # Provider SDK and HTTP client logs can include request details; keep
+    # them at WARNING (PHASE_03 §13).
+    for name in ("openai", "httpx", "httpx2", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
