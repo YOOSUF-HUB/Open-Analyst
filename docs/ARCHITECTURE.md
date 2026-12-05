@@ -27,12 +27,17 @@ communicating over HTTP. PostgreSQL provides persistent storage.
 **Directory structure:**
 ```
 apps/frontend/src/
-├── components/       # Reusable UI components
-│   └── ui/           # shadcn/ui primitives (Badge, Button, etc.)
-├── lib/              # Shared utilities
-│   └── utils.ts      # cn() helper for class composition
-├── pages/            # Page-level components (one per route, future)
-├── services/         # API client functions
+├── components/       # Reusable UI components (dataset profile views)
+│   ├── analysis/     # Analysis panel (Phase 2, M6): workspace, history,
+│   │   │             #   result view/table, charts, operation selector
+│   │   └── forms/    # One form per operation + drafts.ts (draft → request)
+│   └── ui/           # shadcn/ui primitives (Badge)
+├── lib/
+│   ├── utils.ts      # cn() helper for class composition
+│   └── analysis.ts   # Pure analysis helpers (rules, formatting, errors, chart options)
+├── pages/            # Page-level components (DataExplorer)
+├── services/         # API client (api.ts — the only place that calls fetch)
+├── types/            # API contract types (dataset.ts, analysis.ts)
 └── test/             # Vitest tests
 ```
 
@@ -41,11 +46,44 @@ apps/frontend/src/
 - TypeScript strict mode — no implicit `any`.
 - Tailwind CSS CSS variables for theming (dark mode compatible).
 - API base URL read from `VITE_API_BASE_URL` environment variable.
+- Apache ECharts (`echarts-for-react`) for charts: profile charts (Phase 1) and
+  analysis charts (Phase 2).
+- No router and no global state library: the Data Explorer is a single page
+  driven by a typed state union, with component-local state.
+
+### Analysis panel (Phase 2, M6) — decisions
+
+- **Placement:** a **Profile / Analysis** tab bar in the Data Explorer's ready
+  view.  There is no dataset list endpoint, so a dataset (and its analysis
+  history) is reachable only in the session that uploaded it; a page reload
+  returns to the upload screen (accepted for Phase 2).
+- **Backend is the authority.** The frontend never computes analytical values;
+  it builds typed requests, displays the backend's results unchanged (formatting
+  only) and maps them onto ECharts options.  Operator-by-type and
+  function-by-type maps are mirrored from `query_builder.py` only to filter form
+  choices; `src/test/analysisBackendSync.test.ts` fails if they drift.  Lower
+  configured limits are not exposed by the API and surface as backend 400s.
+- **Synchronous submit, no polling.** `POST` returns the finished record (or
+  an error), so there is no polling; `running` records in the history are
+  labelled and refreshed manually.
+- **State:** `AnalysisWorkspace` owns the operation, one draft per operation,
+  submit state, the selected record and a history `refreshKey`;
+  `AnalysisHistory` owns its paging.  Only the latest submit/selection updates
+  the result panel (request counter); stale history responses are ignored.
+- **Errors:** `ApiError` carries `status`, a readable message (FastAPI 422
+  lists formatted), `retryAfterSeconds` (503) and `analysisRecordId`
+  (`X-Analysis-Record-Id`); network failures are status 0.
+  `describeAnalysisError(error, context)` turns these into UI messages and
+  actions (e.g. Run disabled for `Retry-After` seconds; a failed record opened).
+- **Charts:** correlation heatmap (2–30 columns) above the matrix table;
+  aggregate bar chart only for exactly one group-by column and ≤ 50 groups;
+  describe is a table only.  Result tables page 100 rows at a time over the
+  rows returned (≤ 10,000).
 
 **Future additions:**
-- React Router for multi-page navigation (Phase 2+).
-- Global state management (TBD — likely Zustand or React Query) (Phase 2+).
-- Apache ECharts for data visualizations (Phase 3+).
+- React Router and a dataset list (needs a backend `GET /datasets`) so a
+  dataset and its history survive a reload.
+- Global state / data-fetching library if cross-page state appears (TBD).
 
 ---
 
