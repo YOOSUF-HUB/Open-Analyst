@@ -18,7 +18,7 @@ results, but never computes the values itself.
 | 0 | Project Foundation | Complete |
 | 1 | Data Ingestion (CSV/XLSX upload, profiling, preview) | Complete |
 | 2 | Deterministic Analysis Engine (filter, sort, aggregate, describe, correlate; Analysis tab) | Complete |
-| 3 | Conversational Analysis & LLM Integration | **Current** — architecture approved (M1); LLM provider layer implemented (M2, in review); conversations not implemented yet |
+| 3 | Conversational Analysis & LLM Integration | **Current** — architecture approved (M1); LLM provider layer implemented and verified with Groq (M2, awaiting approval); conversations not implemented yet |
 
 What works today: upload a CSV or Excel file, review its profile and data
 quality, and run deterministic analyses with tables and charts. Natural-language

@@ -9,8 +9,9 @@
 > - **M2** (LLM provider layer) is implemented and awaiting review:
 >   `services/llm`, the LLM settings, `GET /assistant/status`, the scripted
 >   `FakeProvider`, the opt-in `llm_live` check, bounded dependency ranges
->   and the Python lock files. The Groq model (U2) is still to be chosen
->   with the live check.
+>   and the Python lock files. The live check passed against Groq with
+>   `openai/gpt-oss-120b` in strict `json_schema` mode (U2 decided; see
+>   "M2 verification" in §14).
 > - **Not implemented yet (M3–M7):** LangGraph, conversation tables and API,
 >   dataset context, tools, findings verification and the Assistant tab.
 > - Items still open are listed in the decisions file §5 (U1–U9).
@@ -236,7 +237,7 @@ class CredentialResolver(Protocol):
 |---|---|
 | Configuration | `Settings` fields (below). `LLM_PROVIDER=disabled` by default: conversation endpoints return 503 "assistant not configured", and the rest of the app is unchanged. Provider settings are separate from agent logic |
 | Groq | OpenAI SDK client with `base_url = GROQ_BASE_URL` (default Groq's OpenAI-compatible endpoint), key from `GROQ_API_KEY`, model from `GROQ_MODEL`. Startup validation: when `LLM_PROVIDER=groq`, a missing key or model makes `/assistant/status` report `misconfigured` and turns return 503 |
-| Model selection | `GROQ_MODEL` is required; there is no default model identifier in code. The exact model is chosen in M2 after checking availability, `json_schema` support, latency and cost (decisions §5 U2) |
+| Model selection | `GROQ_MODEL` is required; there is no default model identifier in code. The M2 live check selected `openai/gpt-oss-120b` (strict `json_schema`, 3/3 per schema, ~1.3–1.7 s median); it is set in `.env`, never in code (decisions §5 U2) |
 | Credentials | `SecretStr`, resolved by `CredentialResolver` per turn. Never logged, returned, stored in the database or exposed to frontend code (no `VITE_*`). `base_url` comes only from server configuration (prevents SSRF) |
 | Structured output (Q15) | `json_schema` (strict) when the model supports it; otherwise `json_object` with the schema in the prompt. `LLM_STRUCTURED_OUTPUT_MODE=auto` tries `json_schema`. If the provider rejects the response format, it falls back to `json_object` once and caches that choice per process. Pydantic validation always runs. **One** repair attempt sends the validation errors back; a second failure raises `LLMOutputValidationError` |
 | Compatibility check | Opt-in live check (`pytest -m llm_live`, skipped without `GROQ_API_KEY`, never in CI) runs the Phase 3 schemas against the configured model and reports the mode used, the validation pass rate and latency. It is used to pick the model in M2 |
@@ -1262,6 +1263,21 @@ once a second to show the plan and the Cancel button.
 | M5 | LangGraph workflow and conversation API | `agent/graph.py`, nodes, versioned prompts, routing, clarification (including value questions), repair loops, cancellation routing, error handling; `turns.run_turn` (lease, idempotency, recovery, budget, deadline); message, answer, turn-status, cancel and plan endpoints; `FakeProvider` tests for every edge in 6.3 and every cancellation point in 6.5. **Deps:** `langgraph` | M2, M4 |
 | M6 | Conversational frontend integration | Assistant tab: conversation list, timeline, clarification cards (incl. value choices), plan card with progress and Cancel, findings with evidence chips opening the existing result view, origin labels in Analysis history, 409/429/503/504 handling; Vitest; browser verification | M5 |
 | M7 | Evaluation, security and final verification | Golden-scenario evaluation against Groq (opt-in); prompt-injection datasets; log and secret audit; security review; documentation sync; full CI | M6 |
+
+**M2 verification** (2026-12-06; the model and results are configuration
+evidence, not code defaults):
+
+| Check | Result |
+|---|---|
+| Live check, local run by the maintainer | Groq, `openai/gpt-oss-120b`: IntentProbe 3/3 (median 1,438 ms), PlanProbe 3/3 (median 1,648 ms); `json_schema` mode; no retries, fallbacks or failures; 2 passed in 9.42 s |
+| Live check, in the locked Docker image (two runs) | IntentProbe 3/3 (medians 1,429 / 1,347 ms), PlanProbe 3/3 (1,627 / 1,336 ms); `json_schema` mode; 2 passed |
+| Backend suite (venv, and locked image with the real `.env` exported) | 650 passed, 19 deselected; ruff check and format clean |
+| PostgreSQL suite (throwaway PostgreSQL 16) | 17 passed |
+| Docker | `--no-cache` build installs from `requirements-dev.lock` with `--require-hashes`; the image's 47 packages match the 47 lock pins exactly; `pip check` clean |
+| Secrets | `.env` is gitignored and untracked; the real key is in no tracked file and no commit; `.env.example` has empty key values |
+
+Not measured in M2: provider cost, and behaviour under 429/5xx from the
+real endpoint (covered by mocked-HTTP tests only).
 
 Sequence notes:
 

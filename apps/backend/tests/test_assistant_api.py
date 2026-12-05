@@ -1,9 +1,21 @@
+import os
 from http import HTTPStatus
 
 import pytest
 
 from app.config import Settings, get_settings
 from app.main import app
+
+LLM_ENV_PREFIXES = ("LLM_", "GROQ_", "OPENAI_", "OLLAMA_")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings also read process env vars; a developer's real LLM config
+    (e.g. exported by Docker Compose from .env) must not leak into tests."""
+    for name in list(os.environ):
+        if name.upper().startswith(LLM_ENV_PREFIXES):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture

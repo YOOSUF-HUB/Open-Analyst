@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, date, datetime
 from typing import Literal
 
@@ -41,6 +42,18 @@ class Plan(BaseModel):
     steps: list[Step]
     default: str | None = None  # a field literally named "default"
     limit: int = 5
+
+
+LLM_ENV_PREFIXES = ("LLM_", "GROQ_", "OPENAI_", "OLLAMA_")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings also read process env vars; a developer's real LLM config
+    (e.g. exported by Docker Compose from .env) must not leak into tests."""
+    for name in list(os.environ):
+        if name.upper().startswith(LLM_ENV_PREFIXES):
+            monkeypatch.delenv(name)
 
 
 def settings(**overrides: object) -> Settings:

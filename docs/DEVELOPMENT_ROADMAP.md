@@ -78,7 +78,8 @@ interprets, asks clarification questions, plans and explains; every number
 comes from the deterministic engine and is verified by code.
 
 **Status:** M1 (architecture and technical decisions) approved. M2 (LLM
-provider layer) implemented, awaiting review. M3–M7 not started.
+provider layer) implemented and verified against Groq
+(`openai/gpt-oss-120b`), awaiting approval. M3–M7 not started.
 
 **Milestones:**
 
