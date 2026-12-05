@@ -41,6 +41,8 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # Let browser clients read the analysis API's response headers.
+        expose_headers=["Location", "Retry-After", "X-Analysis-Record-Id"],
     )
 
     app.add_exception_handler(Exception, unhandled_exception_handler)

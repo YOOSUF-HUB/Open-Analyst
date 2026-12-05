@@ -39,9 +39,12 @@ mixed-type text columns are stringified (``7`` → ``"7"``, ``7.0`` → ``"7.0"`
 
 from __future__ import annotations
 
+import copy
 import logging
+import uuid
 import warnings
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -72,8 +75,54 @@ class LoadedDataset:
     profile: ProfileSummary
 
 
+class DatasetSource(Protocol):
+    """The ``Dataset`` attributes analysis reads — satisfied by the ORM row or a snapshot."""
+
+    @property
+    def id(self) -> uuid.UUID: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def file_type(self) -> str: ...
+    @property
+    def storage_path(self) -> str: ...
+    @property
+    def selected_sheet(self) -> str | None: ...
+    @property
+    def profile_summary(self) -> dict[str, Any] | None: ...
+
+
+@dataclass(frozen=True)
+class DatasetSnapshot:
+    """Immutable copy of the metadata analysis needs, detached from any DB session.
+
+    Lets callers commit or close their session before the (potentially slow)
+    file read and DuckDB execution without touching expired ORM state.
+    ``profile_summary`` is deep-copied so later changes to the ORM row's JSON
+    cannot leak in.
+    """
+
+    id: uuid.UUID
+    status: str
+    file_type: str
+    storage_path: str
+    selected_sheet: str | None
+    profile_summary: dict[str, Any] | None
+
+    @classmethod
+    def from_model(cls, dataset: Dataset) -> DatasetSnapshot:
+        return cls(
+            id=dataset.id,
+            status=dataset.status,
+            file_type=dataset.file_type,
+            storage_path=dataset.storage_path,
+            selected_sheet=dataset.selected_sheet,
+            profile_summary=copy.deepcopy(dataset.profile_summary),
+        )
+
+
 def load_dataset(
-    dataset: Dataset,
+    dataset: DatasetSource,
     *,
     storage: StorageBackend | None = None,
     settings: Settings | None = None,
@@ -86,6 +135,20 @@ def load_dataset(
     settings = settings or get_settings()
     storage = storage or get_storage()
 
+    profile = require_analysable(dataset)
+    data = _read_stored_bytes(dataset, storage)
+    raw = _parse(dataset, data, settings)
+    frame = coerce_to_profile(raw, profile)
+    return LoadedDataset(frame=frame, profile=profile)
+
+
+def require_analysable(dataset: DatasetSource) -> ProfileSummary:
+    """Metadata-only readiness checks; return the validated stored profile.
+
+    Reads no files, so callers can run it before creating any records.
+    Raises ``DatasetNotReadyError``, ``DatasetLoadError`` (invalid stored
+    profile) or ``UnsupportedDatasetFormatError``.
+    """
     if dataset.status != DatasetStatus.PROFILED or dataset.profile_summary is None:
         raise DatasetNotReadyError(
             f"Dataset is not ready for analysis (status: {dataset.status}). "
@@ -103,14 +166,10 @@ def load_dataset(
             f"File type {dataset.file_type!r} is not supported for analysis. "
             f"Supported: {', '.join(sorted(SUPPORTED_FILE_TYPES))}."
         )
-
-    data = _read_stored_bytes(dataset, storage)
-    raw = _parse(dataset, data, settings)
-    frame = coerce_to_profile(raw, profile)
-    return LoadedDataset(frame=frame, profile=profile)
+    return profile
 
 
-def _read_stored_bytes(dataset: Dataset, storage: StorageBackend) -> bytes:
+def _read_stored_bytes(dataset: DatasetSource, storage: StorageBackend) -> bytes:
     try:
         path = storage.get_path(dataset.storage_path)
     except ValueError as exc:
@@ -128,7 +187,7 @@ def _read_stored_bytes(dataset: Dataset, storage: StorageBackend) -> bytes:
         raise DatasetFileNotFoundError("The dataset's stored file could not be read.") from exc
 
 
-def _parse(dataset: Dataset, data: bytes, settings: Settings) -> pd.DataFrame:
+def _parse(dataset: DatasetSource, data: bytes, settings: Settings) -> pd.DataFrame:
     try:
         if dataset.file_type == "csv":
             return read_csv(data, settings.max_dataset_rows, settings.max_dataset_columns)

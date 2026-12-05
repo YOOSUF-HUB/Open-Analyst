@@ -698,9 +698,13 @@ def test_aggregate_empty_alias_raises():
 
 
 def test_aggregate_alias_too_long_raises():
+    # Since M5 the request schema rejects this at parse time (max_length=255);
+    # model_construct bypasses it to keep the builder's own check covered.
     long_alias = "a" * 256
     req = AggregateRequest(
-        aggregations=[AggregationSpec(function="SUM", column="salary", alias=long_alias)]
+        aggregations=[
+            AggregationSpec.model_construct(function="SUM", column="salary", alias=long_alias)
+        ]
     )
     with pytest.raises(InvalidAliasError, match="exceeds"):
         build_aggregate_query(req, PROFILE)

@@ -129,68 +129,165 @@ Delete a dataset and its stored file. Cascades to all analysis records.
 
 ---
 
-## Phase 2 Endpoints (Planned — Milestone 5)
+## Phase 2 Endpoints (Implemented — Milestone 5)
 
-Analysis requests are nested under their parent dataset. All endpoints
-require the dataset to exist; non-existent `dataset_id` returns 404.
+Deterministic analysis over a profiled dataset.  Submission and history are
+nested under the dataset; a single analysis is addressed by its own id.
+
+| Method | Path | Success |
+|---|---|---|
+| POST | `/api/v1/datasets/{dataset_id}/analyses` | 201 `AnalysisRecordResponse` |
+| GET | `/api/v1/datasets/{dataset_id}/analyses` | 200 `AnalysisListResponse` |
+| GET | `/api/v1/analyses/{analysis_id}` | 200 `AnalysisRecordResponse` |
+| DELETE | `/api/v1/analyses/{analysis_id}` | 200 `AnalysisDeleteResponse` |
+
+Path ids are UUIDs; a malformed id returns 422.  Analyses run synchronously
+within the request (no background jobs).  There is no authentication yet:
+any client that can reach the API can read and delete any analysis.
 
 ### POST /api/v1/datasets/{dataset_id}/analyses
 
-Submit an analysis request. The request body is a discriminated JSON object
-with an `operation` field that routes to the correct schema.
-
-**Request body** (examples):
+Validate, execute and persist one analysis.  The body is a discriminated
+object on `operation`:
 
 ```json
 { "operation": "describe" }
 
 { "operation": "describe", "columns": ["age", "salary"] }
 
-{
-  "operation": "filter",
+{ "operation": "filter",
   "conditions": [
     { "column": "age", "operator": "gte", "value": 18 },
-    { "column": "active", "operator": "eq", "value": true }
-  ]
-}
+    { "column": "active", "operator": "eq", "value": true } ] }
 
-{
-  "operation": "aggregate",
+{ "operation": "sort", "columns": [ { "column": "salary", "direction": "desc" } ] }
+
+{ "operation": "aggregate",
   "group_by": ["region"],
   "aggregations": [
     { "function": "SUM", "column": "revenue", "alias": "total_revenue" },
-    { "function": "COUNT", "column": "id", "alias": "num_records" }
-  ]
-}
+    { "function": "COUNT", "column": "id", "alias": "num_records" } ] }
 
+{ "operation": "correlate", "columns": ["age", "salary", "tenure"], "method": "pearson" }
+```
+
+Filter operators: `eq neq gt lt gte lte contains is_null is_not_null` (AND
+semantics).  Aggregation functions: `SUM AVG COUNT MIN MAX MEDIAN STDDEV
+DISTINCT_COUNT` (`SUM AVG MEDIAN STDDEV` need numeric columns).
+
+**Request size limits** (exceeding → 422, before any dataset work):
+filter conditions ≤ 20; sort columns ≤ 10; group-by columns ≤ 5;
+aggregations ≤ 20; describe/correlate `columns` ≤ 200; column names and
+aliases ≤ 255 characters; string filter values ≤ 1 000 characters.
+Configured limits (`MAX_*` settings) may be lower; exceeding those → 400.
+
+**Response 201** — headers `Location: /api/v1/analyses/{record_id}`:
+
+```json
 {
-  "operation": "correlate",
-  "columns": ["age", "salary", "tenure"],
-  "method": "pearson"
+  "record_id": "8c1e…", "dataset_id": "3f2a…", "operation": "aggregate",
+  "parameters": { "operation": "aggregate", "group_by": ["region"],
+                  "aggregations": [ { "function": "SUM", "column": "revenue", "alias": "total" } ] },
+  "status": "completed",
+  "result": {
+    "operation": "aggregate",
+    "columns": ["region", "total"],
+    "rows": [["East", 40.25], ["North", 40.5], ["South", 20.0]],
+    "row_count": 3,
+    "truncated": false,
+    "truncation_reason": null,
+    "result_limit": 10000,
+    "execution_ms": 12.4
+  },
+  "error_message": null,
+  "created_at": "2026-12-05T10:00:00.123456Z",
+  "updated_at": "2026-12-05T10:00:00.14Z",
+  "completed_at": "2026-12-05T10:00:00.139Z"
 }
 ```
 
-**Supported operations:** `filter`, `sort`, `aggregate`, `describe`, `correlate`
+`parameters` is the validated request with defaults filled in.
 
-**Response 201:** `AnalysisRecordResponse`
+All analysis timestamps (`created_at`, `updated_at`, `completed_at`, here and in
+the list summaries) are serialised in UTC with a `Z` suffix — the same instant
+as stored, independent of the database session time zone.  `completed_at` is
+`null` until the analysis completes.
+
+**`AnalysisResult`** (same shape for every operation):
+
+| Field | Meaning |
+|---|---|
+| `operation` | The operation that produced it |
+| `columns` | Output column names |
+| `rows` | Positional rows aligned with `columns`; cells are string, number, boolean or null (datetimes as ISO 8601 text) |
+| `row_count` | `len(rows)` |
+| `truncated` / `truncation_reason` | `true` with `"row_limit"` or `"byte_limit"` when rows were cut; otherwise `false` / `null` |
+| `result_limit` | Row limit for filter/sort/aggregate; `null` for describe/correlate |
+| `execution_ms` | Engine time in milliseconds |
+
+Shapes: filter/sort → the dataset's columns; aggregate → group-by columns
+then aliases (default alias `<function>_<column>`), ordered by the group
+columns; describe → `["column","count","mean","median","std","min","max","q1","q3"]`,
+one row per numeric column; correlate → `["column", c1, c2, …]`, a full
+Pearson matrix.  A **truncated** result is still `status: "completed"`; the
+rows are a prefix of the full result, and the whole serialized result stays
+within `MAX_ANALYSIS_RESULT_BYTES`.
+
+**Errors** — body `{"detail": "<message>"}`.  Messages never contain SQL,
+file paths, stack traces or cell values.
+
+| Status | When | Record created? |
+|---|---|---|
+| 422 | Body/path invalid (schema, unknown `operation`, size limits) | No |
+| 404 | Dataset does not exist | No |
+| 400 | Dataset not ready (not `PROFILED`, or sheet not selected) | No |
+| 422 | Stored profile invalid; file type not analysable | No |
+| 400 | Unknown column; function/operator incompatible with column type; value of the wrong type; missing value; invalid/duplicate alias; configured limit exceeded | No |
+| 503 | Concurrency limit reached — header `Retry-After: 5` | No |
+| 404 | Dataset's stored file missing or unreadable | Yes — `failed` |
+| 422 | File unparseable, no longer matches its profile, or contains ±Infinity | Yes — `failed` |
+| 504 | Query exceeded `ANALYSIS_QUERY_TIMEOUT_SECONDS` | Yes — `failed` |
+| 500 | DuckDB execution failure (incl. numeric overflow) | Yes — `failed` |
+| 500 | Unexpected error, or the result could not be saved (generic message) | Yes — `failed`* |
+| 409 | The record or its dataset was deleted while the analysis ran | Deleted |
+
+When a record exists, the error response carries
+`X-Analysis-Record-Id: <uuid>` so the failed record can be fetched.
+\*If the database is unavailable even for recording the failure, the
+record can remain `running` (logged with its id).  CORS exposes `Location`,
+`Retry-After` and `X-Analysis-Record-Id` to browser clients.
 
 ### GET /api/v1/datasets/{dataset_id}/analyses
 
-List all analysis records for a dataset, most recent first.
+Paginated history, newest first (`created_at DESC`, then `id DESC`).
+Query: `limit` 1–200 (default 50), `offset` ≥ 0 (default 0); invalid → 422.
+Unknown dataset → 404.  Entries omit `result` and `parameters`.
 
-**Response 200:** `AnalysisListResponse`
+```json
+{
+  "dataset_id": "3f2a…", "total": 37, "limit": 50, "offset": 0,
+  "records": [
+    { "record_id": "8c1e…", "operation": "aggregate", "status": "completed",
+      "error_message": null,
+      "created_at": "2026-12-05T10:00:00.123456Z",
+      "completed_at": "2026-12-05T10:00:00.139Z" }
+  ]
+}
+```
 
-### GET /api/v1/datasets/{dataset_id}/analyses/{record_id}
+### GET /api/v1/analyses/{analysis_id}
 
-Get a single analysis record including its result payload.
+The full `AnalysisRecordResponse` (as returned by POST).  `running` and
+`failed` records have `result: null`; failed records carry `error_message`.
+Unknown id → 404 `{"detail": "Analysis <id> not found."}`.
 
-**Response 200:** `AnalysisRecordResponse`
+### DELETE /api/v1/analyses/{analysis_id}
 
-### DELETE /api/v1/datasets/{dataset_id}/analyses/{record_id}
-
-Delete a single analysis record.
+Deletes one record; the dataset and other records are untouched.
 
 **Response 200:** `{ "message": "Analysis record deleted.", "record_id": "..." }`
+Unknown id → 404.  Deleting a dataset (`DELETE /api/v1/datasets/{id}`)
+deletes all of its analysis records (database `ON DELETE CASCADE`).
 
 ---
 

@@ -65,8 +65,18 @@ apps/backend/app/
 │   └── v1/
 │       ├── router.py         # Aggregates all v1 routers
 │       └── routes/
-│           └── health.py     # /api/v1/health, /api/v1/health/ready
-└── models/           # SQLAlchemy ORM models (future)
+│           ├── health.py     # /api/v1/health, /api/v1/health/ready
+│           ├── datasets.py   # Phase 1 upload, profile, preview, delete
+│           └── analyses.py   # Phase 2 analysis submit/list/get/delete
+├── models/           # SQLAlchemy ORM models (Dataset, AnalysisRecord) + types.py (UTCDateTime)
+├── schemas/          # Pydantic request/response models
+├── utils/            # Shared helpers (timestamps.to_utc)
+└── services/
+    ├── ingestion/    # CSV/XLSX readers and validators (Phase 1)
+    ├── profiling/    # Dataset profiling (Phase 1)
+    ├── storage/      # Local file storage (Phase 1)
+    └── analysis/     # Phase 2: query_builder, dataset_loader, engine (DuckDB),
+                      #          records (API orchestration + persistence)
 ```
 
 **Key decisions:**
@@ -76,8 +86,41 @@ apps/backend/app/
 - Database connection check on readiness endpoint (`/api/v1/health/ready`).
 - Lifespan context manager replaces deprecated `on_event`.
 
+### Analysis execution (Phase 2) — deviations and decisions
+
+- **Synchronous handlers.** The analysis routes are plain `def`, so FastAPI
+  runs them in its threadpool.  An analysis does blocking database, file and
+  DuckDB work for up to `ANALYSIS_QUERY_TIMEOUT_SECONDS`; on the event loop
+  that would stall every other request, including health checks.  (The Phase 1
+  dataset routes are still `async def` with blocking calls — a known gap,
+  not changed in M5.)
+- **Short transactions around execution.** A submit commits the `running`
+  record, executes with *no* open transaction (the engine receives an
+  immutable `DatasetSnapshot`, never a session-bound ORM object), then
+  commits the outcome in a second short transaction.  Verified on PostgreSQL:
+  no session is "idle in transaction" while DuckDB runs.
+- **Concurrency cap.** A process-wide `threading.BoundedSemaphore`
+  (`MAX_CONCURRENT_ANALYSES`, default 2) bounds simultaneous analyses, since
+  each may use up to `ANALYSIS_DUCKDB_MEMORY_LIMIT`.  Excess requests get
+  `503` + `Retry-After` and no record.  The cap is per process: N uvicorn
+  workers allow N × the setting.
+- **Layering.** Routes map exceptions to HTTP only; `services/analysis/records.py`
+  owns transactions and status transitions; the M2–M4 builder, loader and
+  engine are reused unchanged (two additive public helpers:
+  `require_analysable`, `validate_analysis_request`).
+- **No background jobs.** Analyses run within the request.  A process crash
+  mid-analysis can leave a record `running`; startup reconciliation is
+  deferred (see `docs/phases/PHASE_02.md`).
+- **UTC timestamps.** Analysis responses always serialise timestamps in UTC,
+  independent of the PostgreSQL session `TimeZone`.  The `UTCDateTime` column
+  type (same `timestamptz` DDL — no schema change) converts values to UTC on
+  read; `field_serializer`s on the response schemas normalise again with
+  `app.utils.timestamps.to_utc`.  Naive datetimes are never assumed to be UTC:
+  they raise, except from SQLite (tests only), which cannot store offsets and
+  whose values are UTC by construction.  Phase 1 dataset responses are not
+  yet covered.
+
 **Future additions:**
-- Dataset models and repositories (Phase 1+).
 - LangGraph workflow orchestration (Phase 3+).
 - File upload endpoints with Cloudflare R2 (Phase 7+).
 - Authentication middleware (Phase 4+).
@@ -88,15 +131,16 @@ apps/backend/app/
 
 **Technology:** PostgreSQL 16, SQLAlchemy 2.x (ORM), Alembic (migrations)
 
-**Current state:** Connectivity established, no application tables yet.
+**Current state:** Two application tables — `datasets` (Phase 1) and
+`analysis_records` (Phase 2, FK → `datasets` with `ON DELETE CASCADE`).
+CI runs a dedicated PostgreSQL 16 job (`tests/postgres`) against the Alembic
+migrations; the main suite uses in-memory SQLite.
 
 **Migration approach:** Alembic autogenerate from SQLAlchemy models.
 All schema changes must be tracked as versioned migration files.
 
 **Future entities (planned, not yet implemented):**
-- `datasets` — uploaded file metadata
-- `analysis_sessions` — conversational analysis sessions
-- `analysis_results` — stored results and visualizations
+- `analysis_sessions` — conversational analysis sessions (Phase 3)
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 

@@ -25,7 +25,27 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer, field_validator
+
+from app.utils.timestamps import to_utc
+
+# ---------------------------------------------------------------------------
+# Structural request ceilings
+# ---------------------------------------------------------------------------
+# Hard upper bounds enforced while parsing the request body, so oversized
+# requests are rejected (422) before any dataset work.  The configurable
+# settings in app/config.py can only tighten these (Settings enforces
+# ``<=`` each ceiling).  Column-list ceilings equal the default
+# ``max_dataset_columns``: a request cannot usefully name more columns than a
+# dataset may contain.
+MAX_FILTER_CONDITIONS_CEILING = 20
+MAX_SORT_COLUMNS_CEILING = 10
+MAX_GROUP_BY_COLUMNS_CEILING = 5
+MAX_AGGREGATIONS_CEILING = 20
+MAX_REQUEST_COLUMNS_CEILING = 200
+MAX_CORRELATION_COLUMNS_CEILING = MAX_REQUEST_COLUMNS_CEILING
+MAX_IDENTIFIER_LENGTH = 255
+MAX_FILTER_STRING_LENGTH = 1_000
 
 # ---------------------------------------------------------------------------
 # Operation type constants
@@ -53,16 +73,29 @@ class FilterCondition(BaseModel):
     by the query builder (Milestone 2), not here.
     """
 
-    column: str = Field(min_length=1, max_length=255)
+    column: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)
     operator: Literal["eq", "neq", "gt", "lt", "gte", "lte", "contains", "is_null", "is_not_null"]
     value: str | int | float | bool | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _bound_string_value(cls, value: object) -> object:
+        # Checked before union coercion so a long digit string cannot slip
+        # through as an int.
+        if isinstance(value, str) and len(value) > MAX_FILTER_STRING_LENGTH:
+            raise ValueError(
+                f"String filter values may be at most {MAX_FILTER_STRING_LENGTH} characters."
+            )
+        return value
 
 
 class FilterRequest(BaseModel):
     """Filter rows where ALL conditions match (AND semantics, v1)."""
 
     operation: Literal["filter"] = "filter"
-    conditions: list[FilterCondition] = Field(min_length=1, max_length=20)
+    conditions: list[FilterCondition] = Field(
+        min_length=1, max_length=MAX_FILTER_CONDITIONS_CEILING
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +104,7 @@ class FilterRequest(BaseModel):
 
 
 class SortColumn(BaseModel):
-    column: str = Field(min_length=1, max_length=255)
+    column: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)
     direction: Literal["asc", "desc"] = "asc"
 
 
@@ -79,7 +112,7 @@ class SortRequest(BaseModel):
     """Sort rows by one or more columns."""
 
     operation: Literal["sort"] = "sort"
-    columns: list[SortColumn] = Field(min_length=1)
+    columns: list[SortColumn] = Field(min_length=1, max_length=MAX_SORT_COLUMNS_CEILING)
 
 
 # ---------------------------------------------------------------------------
@@ -89,16 +122,16 @@ class SortRequest(BaseModel):
 
 class AggregationSpec(BaseModel):
     function: Literal["SUM", "AVG", "COUNT", "MIN", "MAX", "MEDIAN", "STDDEV", "DISTINCT_COUNT"]
-    column: str = Field(min_length=1, max_length=255)
-    alias: str | None = None
+    column: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)
+    alias: str | None = Field(default=None, max_length=MAX_IDENTIFIER_LENGTH)
 
 
 class AggregateRequest(BaseModel):
     """Group rows and compute aggregate metrics."""
 
     operation: Literal["aggregate"] = "aggregate"
-    group_by: list[str] = Field(default_factory=list, max_length=5)
-    aggregations: list[AggregationSpec] = Field(min_length=1, max_length=20)
+    group_by: list[str] = Field(default_factory=list, max_length=MAX_GROUP_BY_COLUMNS_CEILING)
+    aggregations: list[AggregationSpec] = Field(min_length=1, max_length=MAX_AGGREGATIONS_CEILING)
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +146,7 @@ class DescribeRequest(BaseModel):
     """
 
     operation: Literal["describe"] = "describe"
-    columns: list[str] | None = None
+    columns: list[str] | None = Field(default=None, max_length=MAX_REQUEST_COLUMNS_CEILING)
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +162,7 @@ class CorrelateRequest(BaseModel):
     """
 
     operation: Literal["correlate"] = "correlate"
-    columns: list[str] | None = None
+    columns: list[str] | None = Field(default=None, max_length=MAX_CORRELATION_COLUMNS_CEILING)
     method: Literal["pearson"] = "pearson"
 
 
@@ -180,24 +213,63 @@ class AnalysisResult(BaseModel):
     execution_ms: float = Field(ge=0)
 
 
+AnalysisOperation = Literal["filter", "sort", "aggregate", "describe", "correlate"]
+AnalysisRecordStatus = Literal["pending", "running", "completed", "failed"]
+
+
 class AnalysisRecordResponse(BaseModel):
-    """Full representation of a persisted analysis record."""
+    """Full representation of a persisted analysis record.
+
+    ``result`` is the engine's ``AnalysisResult`` for a completed analysis and
+    ``null`` while running or after a failure (see ``error_message``).
+    ``parameters`` is the validated request exactly as stored.  Timestamps
+    are always serialised in UTC (``+00:00``), the same instant as stored.
+    """
 
     record_id: uuid.UUID
     dataset_id: uuid.UUID
-    operation: str
+    operation: AnalysisOperation
     parameters: dict
-    result: dict | None = None
-    status: str
+    status: AnalysisRecordStatus
+    result: AnalysisResult | None = None
     error_message: str | None = None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
 
+    @field_serializer("created_at", "updated_at", "completed_at")
+    def _serialize_utc(self, value: datetime | None) -> datetime | None:
+        return to_utc(value)
+
+
+class AnalysisRecordSummary(BaseModel):
+    """List-view representation: no result rows or request parameters.
+
+    Timestamps are always serialised in UTC (``+00:00``).
+    """
+
+    record_id: uuid.UUID
+    operation: AnalysisOperation
+    status: AnalysisRecordStatus
+    error_message: str | None = None
+    created_at: datetime
+    completed_at: datetime | None = None
+
+    @field_serializer("created_at", "completed_at")
+    def _serialize_utc(self, value: datetime | None) -> datetime | None:
+        return to_utc(value)
+
 
 class AnalysisListResponse(BaseModel):
-    """Paginated list of analysis records for a dataset."""
+    """One page of a dataset's analysis history, newest first."""
 
     dataset_id: uuid.UUID
-    records: list[AnalysisRecordResponse]
-    total: int
+    records: list[AnalysisRecordSummary]
+    total: int = Field(ge=0, description="Total records for the dataset (all pages).")
+    limit: int
+    offset: int
+
+
+class AnalysisDeleteResponse(BaseModel):
+    message: str
+    record_id: uuid.UUID

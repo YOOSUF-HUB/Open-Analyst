@@ -63,7 +63,7 @@ Stores metadata about every uploaded file and its profiling result.
 
 ---
 
-## Phase 2 — Implemented (Milestone 1)
+## Phase 2 — Implemented (Milestone 1 schema, Milestone 5 usage)
 
 ### analysis_records
 
@@ -75,15 +75,52 @@ One dataset may have many analysis records.
 | id | UUID | Primary key, auto-generated |
 | dataset_id | UUID | Foreign key → datasets.id ON DELETE CASCADE, indexed |
 | operation | VARCHAR(30) | `filter` / `sort` / `aggregate` / `describe` / `correlate` |
-| parameters | JSONB | Full validated request (operation + params) |
-| result | JSONB | Structured result payload (nullable until completed) |
+| parameters | JSONB | Full validated request, defaults filled in (`model_dump(mode="json")`) |
+| result | JSONB | `AnalysisResult` payload; set only when `completed`, otherwise NULL |
 | status | VARCHAR(20) | `pending` / `running` / `completed` / `failed` |
-| error_message | TEXT | Set on failure (nullable) |
-| created_at | TIMESTAMP WITH TIME ZONE | Set by DB default |
-| completed_at | TIMESTAMP WITH TIME ZONE | Set when status → completed (nullable) |
+| error_message | TEXT | User-safe message, set only when `failed` (nullable) |
+| created_at | TIMESTAMP WITH TIME ZONE | Set by the application at insert (microsecond precision; DB default as fallback) |
+| completed_at | TIMESTAMP WITH TIME ZONE | Set when status → `completed`; NULL for failed records (use `updated_at`) |
 | updated_at | TIMESTAMP WITH TIME ZONE | Set by DB default; updated on every change |
 
+The timestamp columns use the ORM type `UTCDateTime` (`app/models/types.py`).
+It emits the same DDL as `DateTime(timezone=True)` (`timestamptz`), so the
+schema is unchanged; Python always receives timezone-aware UTC values,
+whatever the session `TimeZone` setting.
+
 **Cascade:** Deleting a dataset deletes all associated analysis records.
+The cascade is enforced by the database FK only — there is no ORM
+relationship, so no application-side cleanup logic exists or is needed.
+(Verified on PostgreSQL 16 in `tests/postgres`; SQLite tests enable
+`PRAGMA foreign_keys=ON` for the same behaviour.)
+
+**Status lifecycle (Milestone 5):**
+
+```
+(insert) ─► running ─┬─► completed   result + completed_at set
+                     └─► failed      error_message set, result NULL
+```
+
+- Records are inserted directly as `running` (execution is synchronous);
+  `pending` is reserved for future background execution.  Allowed
+  transitions are enforced in `app/services/analysis/records.py`;
+  `completed` and `failed` are terminal.
+- Requests rejected by validation, readiness checks or the concurrency
+  limit create **no** record.
+- The `running` insert and the final update are separate short
+  transactions; none is open while DuckDB executes.  The result, status
+  and `completed_at` are written in one commit (never partially).
+- **Known limitation:** a process crash during execution — or a database
+  outage that prevents recording the failure — leaves a record `running`.
+  There is no automatic reconciliation yet; such records can be identified
+  with `status = 'running'` and an old `created_at`.
+
+**Ordering:** history is listed by `created_at DESC, id DESC`, served by
+`ix_analysis_records_dataset_id` for the dataset filter.
+
+**Size:** each `result` is bounded by `MAX_ANALYSIS_RESULT_BYTES` (default
+5 MB of serialized JSON).  There is no retention policy; history grows until
+records or datasets are deleted.
 
 **Migration:** `c3d4e5f60781_add_analysis_records_table.py`
 

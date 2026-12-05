@@ -7,8 +7,10 @@ Flow:  request → query_builder (validated, parameterised SQL)
              → fetch → JSON-safe values → bounded ``AnalysisResult``.
 
 Independent of FastAPI: callers pass a validated request plus either a
-``Dataset`` ORM row (``execute_analysis``) or an already-loaded frame and
-profile (``execute_on_frame``).
+dataset source — the ``Dataset`` ORM row or a detached ``DatasetSnapshot``
+(``execute_analysis``) — or an already-loaded frame and profile
+(``execute_on_frame``).  ``validate_analysis_request`` runs the same request
+validation without executing anything.
 
 Safety
 ------
@@ -45,7 +47,6 @@ import numpy as np
 import pandas as pd
 
 from app.config import Settings, get_settings
-from app.models.dataset import Dataset
 from app.schemas.analysis import (
     AggregateRequest,
     AnalysisResult,
@@ -56,7 +57,7 @@ from app.schemas.analysis import (
     SortRequest,
 )
 from app.schemas.dataset import ProfileSummary
-from app.services.analysis.dataset_loader import ensure_finite, load_dataset
+from app.services.analysis.dataset_loader import DatasetSource, ensure_finite, load_dataset
 from app.services.analysis.exceptions import (
     AnalysisExecutionError,
     AnalysisTimeoutError,
@@ -92,7 +93,7 @@ _STAT_INDEX = {name: i for i, name in enumerate(DESCRIBE_STAT_NAMES)}
 
 def execute_analysis(
     request: AnalysisRequestModel,
-    dataset: Dataset,
+    dataset: DatasetSource,
     *,
     storage: StorageBackend | None = None,
     settings: Settings | None = None,
@@ -105,6 +106,24 @@ def execute_analysis(
     settings = settings or get_settings()
     loaded = load_dataset(dataset, storage=storage, settings=settings)
     return execute_on_frame(request, loaded.profile, loaded.frame, settings=settings)
+
+
+def validate_analysis_request(
+    request: AnalysisRequestModel,
+    profile: ProfileSummary,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    """Validate *request* against *profile* exactly as execution will, without running it.
+
+    Builds (and discards) the same queries ``execute_on_frame`` builds, so it
+    raises the same ``QueryBuilderError`` subclasses for unknown columns, type
+    mismatches, invalid values and resource limits.  Touches no data.
+    """
+    settings = settings or get_settings()
+    query = _build_query(request, profile, settings)
+    if isinstance(request, CorrelateRequest):
+        build_describe_query(DescribeRequest(columns=query.target_columns), profile)
 
 
 def execute_on_frame(
