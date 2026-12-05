@@ -6,8 +6,9 @@ Open Analyst is an open-source AI Data Analyst. It lets users upload datasets, d
 analytical objectives in natural language, and receive statistics, visualizations, insights,
 and reports — without writing code.
 
-The system uses an LLM-based orchestration layer to plan and interpret analysis, while
-all numerical calculations are performed by deterministic Python tools to guarantee accuracy.
+All numerical calculations are performed by deterministic tools (implemented in
+Phase 2). An LLM-based orchestration layer (Phase 3, the current phase; not implemented yet) will plan and
+explain analyses without computing values itself.
 
 ---
 
@@ -20,51 +21,58 @@ all numerical calculations are performed by deterministic Python tools to guaran
 
 ---
 
-## Product Capabilities (Planned)
+## Product Capabilities
 
-| Capability | Phase |
-|---|---|
-| CSV and Excel upload | 1 |
-| Dataset profiling and schema inference | 1 |
-| Conversational analysis objectives | 2 |
-| Exploratory data analysis | 2 |
-| Statistical analysis | 3 |
-| Machine learning (classification, regression) | 5 |
-| Forecasting | 5 |
-| Interactive visualizations | 3 |
-| Natural language reports | 4 |
-| Follow-up questions | 4 |
-| Self-hosted deployment (Ollama) | 6 |
-| Cloud-hosted demo | 7 |
+| Capability | Phase | Status |
+|---|---|---|
+| CSV and Excel upload | 1 | Implemented |
+| Dataset profiling, schema inference, data-quality checks | 1 | Implemented |
+| Deterministic analysis: filter, sort, aggregate, describe, correlate | 2 | Implemented |
+| Interactive analysis tables and charts (ECharts) | 2 | Implemented |
+| Conversational analysis objectives and clarification questions | 3 | Planned (current phase) |
+| Evidence-backed explanations of results | 3 | Planned (current phase) |
+| Basic follow-up questions | 3 | Planned (current phase) |
+| Natural language reports and export | 4 | Planned |
+| Statistical tests, machine learning (classification, regression) | 5 / backlog | Planned |
+| Forecasting | 5 | Planned |
+| Self-hosted inference (Ollama) | 6 | Planned |
+| Cloud-hosted demo, authentication, optional bring-your-own-key | 7 | Planned |
 
 ---
 
 ## Version Roadmap
 
-### v0.1 — Project Foundation (Phase 0)
+Phase numbering follows [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+
+### v0.1 — Project Foundation (Phase 0) — complete
 Monorepo, FastAPI backend, React frontend, PostgreSQL, Docker Compose, CI pipeline.
-No analytical features.
 
-### v0.2 — Data Ingestion (Phase 1)
-CSV and Excel file upload, dataset storage, schema detection, basic profiling.
+### v0.2 — Data Ingestion (Phase 1) — complete
+CSV and Excel upload, local file storage, schema detection, profiling, preview,
+data-quality warnings.
 
-### v0.3 — Conversational Analysis (Phase 2)
-LLM integration, natural language objectives, clarification questions, session management.
+### v0.3 — Deterministic Analysis Engine (Phase 2) — complete
+DuckDB-backed filter, sort, aggregate, describe and correlate; persisted
+analysis history; Analysis tab with tables and charts. No LLM.
 
-### v0.4 — Analytical Engine (Phase 3)
-Deterministic calculation tools, EDA, statistics, visualizations via ECharts.
+### v0.4 — Conversational Analysis (Phase 3) — current
+LLM provider layer (Groq for development), LangGraph workflow, clarification
+questions, validated analysis plans run by the deterministic engine, verified
+findings, basic follow-ups. Architecture approved; implementation not started.
 
-### v0.5 — Reports and Follow-ups (Phase 4)
-AI-generated report narratives, follow-up question handling, full analysis sessions.
+### v0.5 — Reports and Export (Phase 4)
+AI-generated report narratives, export, full session timelines.
 
 ### v0.6 — Advanced Analytics (Phase 5)
 Machine learning, regression, classification, forecasting, feature importance.
 
 ### v0.7 — Self-Hosted Support (Phase 6)
-Ollama local inference support, self-hosted Docker Compose deployment.
+Ollama local inference, self-hosted Docker Compose deployment.
 
 ### v1.0 — Public Release (Phase 7)
-Cloud deployment (Vercel + Render + Supabase), public demo, authentication, API key support.
+Cloud deployment (Vercel + Render + Supabase + Cloudflare R2), public demo with
+a shared inference budget, authentication and guest sessions, optional
+bring-your-own API key.
 
 ---
 

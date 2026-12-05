@@ -291,13 +291,35 @@ deletes all of its analysis records (database `ON DELETE CASCADE`).
 
 ---
 
-## Phase 3 Endpoints (Planned)
+## Phase 3 Endpoints (Planned — not implemented)
 
-Conversational analysis sessions (LLM-backed). Phase 3 scope.
+Conversational analysis (LLM-backed). **None of these endpoints exist yet.**
+They replace the earlier `/sessions` proposal. The full design, including
+request and response shapes and error semantics, is in
+[phases/PHASE_03.md §12](phases/PHASE_03.md#12-api-design-planned-implemented-in-m2-m3-and-m5).
+This section is updated with the final contracts as each milestone lands.
 
-```
-POST /api/v1/sessions                      Create analysis session
-GET  /api/v1/sessions/{id}                 Get session state
-POST /api/v1/sessions/{id}/messages        Send user message
-GET  /api/v1/sessions/{id}/messages        Get message history
-```
+| Method | Path | Purpose | Milestone |
+|---|---|---|---|
+| GET | `/api/v1/assistant/status` | Whether the assistant is configured (provider and model; never secrets) | M2 |
+| POST | `/api/v1/datasets/{dataset_id}/conversations` | Create a conversation for a profiled dataset | M3 |
+| GET | `/api/v1/datasets/{dataset_id}/conversations` | List a dataset's conversations | M3 |
+| GET | `/api/v1/conversations/{conversation_id}` | Conversation state, including the active turn | M3 |
+| DELETE | `/api/v1/conversations/{conversation_id}` | Delete a conversation and its assistant analyses | M3 |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | Message history | M3 |
+| POST | `/api/v1/conversations/{conversation_id}/messages` | Send a message; runs one synchronous turn (`client_message_id` for idempotency) | M5 |
+| POST | `/api/v1/conversations/{conversation_id}/clarifications/{clarification_id}/answers` | Answer clarification questions | M5 |
+| GET | `/api/v1/conversations/{conversation_id}/turns/{turn_id}` | Turn status, progress and plan (polled while a turn runs) | M5 |
+| POST | `/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel` | Cancel a turn before execution or between steps (idempotent) | M5 |
+| GET | `/api/v1/conversations/{conversation_id}/plans` | Plans with step status and analysis record ids | M5 |
+| GET | `/api/v1/plans/{plan_id}` | One plan with its tool invocations | M5 |
+
+**Planned changes to existing endpoints:**
+
+- **M3:** analysis responses gain `origin` (`manual` | `assistant`) and
+  `conversation_id` (additive).
+- **M4:** `aggregate`, `describe` and `correlate` requests accept optional
+  `filters`, and `aggregate` accepts `time_bucket` (`month` | `quarter`) for a
+  datetime group-by column (additive).
+
+Assistant results are read through the existing `GET /api/v1/analyses/{analysis_id}`.

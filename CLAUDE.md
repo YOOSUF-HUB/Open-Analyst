@@ -80,7 +80,9 @@ open-analyst/
 - `exceptions.py` — Global exception handlers
 - `api/v1/router.py` — API v1 router aggregation
 - `api/v1/routes/` — Individual route modules
-- `models/` — SQLAlchemy ORM models (future)
+- `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, `UTCDateTime` type)
+- `schemas/` — Pydantic request/response models
+- `services/` — ingestion, profiling, storage, analysis (DuckDB engine, records)
 
 **API versioning:** All endpoints are under `/api/v1`.
 
@@ -204,7 +206,11 @@ docker compose down -v
 - All inputs validated via Pydantic before processing.
 - SQL queries must go through SQLAlchemy ORM — never raw string interpolation.
 - No `eval()`, `exec()`, or dynamic code execution.
-- Dependencies must be pinned.
+- Dependencies use bounded version ranges in `pyproject.toml` / `package.json`
+  (lower bound plus an upper bound below the next breaking release), and
+  deployments install from reproducible lock files (`package-lock.json` via
+  `npm ci`; a Python lock file is introduced in Phase 3 M2). Existing backend
+  ranges without upper bounds are tightened in M2.
 
 ---
 
@@ -230,12 +236,25 @@ docker compose down -v
 - Frontend analysis panel: Data Explorer **Analysis** tab — operation forms,
   result tables and charts, analysis history (M6)
 
+**Current phase — Phase 3 (Conversational Analysis & LLM Integration):**
+- M1 (architecture and technical decisions) is approved:
+  `docs/phases/PHASE_03.md` and `docs/PHASE_03_ARCHITECTURE_DECISIONS.md`
+  (Q1–Q20). Implement milestones in order (M2 → M7), one at a time, and only
+  after the previous milestone is approved.
+- Key rules: Groq via the OpenAI Python SDK (`LLM_PROVIDER`, `GROQ_API_KEY`,
+  `GROQ_MODEL`; no hard-coded model ids); scripted fake provider in tests and
+  CI (no network LLM calls); application-owned tables (no LangGraph
+  checkpointer); the graph never calculates — numbers come only from the
+  deterministic engine and are verified by code; no raw categorical values or
+  sample rows sent to the LLM by default; provider secrets never reach
+  frontend code or logs.
+
 **NOT implemented yet — do not add prematurely:**
-- LLM integration and natural-language analysis (Phase 3)
-- LangGraph workflows (Phase 3+)
+- LLM integration, Groq calls and natural-language analysis (Phase 3, M2+)
+- LangGraph workflows and the conversation API (Phase 3, M5)
 - Background job infrastructure (no Redis/Celery)
-- Authentication (Phase 4+)
-- Cloud deployment (Phase 7+)
+- Authentication, guest sessions and BYOK (Phase 7)
+- Cloud deployment (Phase 7)
 
 Before starting any new feature, verify which phase it belongs to and confirm
 earlier phases' acceptance criteria are still met.
