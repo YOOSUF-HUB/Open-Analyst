@@ -253,7 +253,7 @@ docker compose down -v
   sample rows sent to the LLM by default; provider secrets never reach
   frontend code or logs.
 
-**Implemented (Phase 3 M2 — awaiting review):**
+**Implemented (Phase 3 M2 — verified live against Groq `openai/gpt-oss-120b`; awaiting approval):**
 - `services/llm` provider layer (Groq via the OpenAI SDK, structured output,
   retries, typed errors, usage/budget, `FakeProvider`), LLM settings,
   `GET /api/v1/assistant/status`, opt-in `pytest -m llm_live` check, lock files
