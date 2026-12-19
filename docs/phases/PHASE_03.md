@@ -502,13 +502,13 @@ sequenceDiagram
   UI->>API: {content, client_message_id}
   API->>T: run_turn(owner, ...)
   T->>DB: recover stale turn if lease expired — short TX
-  T->>DB: accept turn (pending), claim it (running, lease) + user message — one short TX<br/>(unique client_message_id; one active turn per conversation)
+  T->>DB: accept turn (pending), claim it (running, lease) + user message — one short TX<br/>(unique client_message_id, one active turn per conversation)
   T->>G: invoke(TurnState) — no DB transaction held
   G->>LLM: understand → IntentAssessment
   G->>LLM: plan → AnalysisPlan
   G->>DB: persist plan + pending tool_invocations — commit
   UI-->>DB: (parallel) GET /conversations/{id}/turns/{turn_id} → plan, progress
-  G->>R: step 1..n (cancel check before each; own short TXs)
+  G->>R: step 1..n (cancel check before each, own short TXs)
   R->>DB: analysis_records (origin=assistant, conversation_id) running → completed/failed
   G->>LLM: interpret → Findings
   G-->>T: final TurnState
@@ -540,7 +540,23 @@ erDiagram
   conversation_turns ||--o| analysis_plans : "CASCADE"
   conversation_turns ||--o{ llm_calls : "CASCADE"
   analysis_plans ||--o{ tool_invocations : "CASCADE"
-  analysis_records |o--o| tool_invocations : "SET NULL"
+  analysis_records |o--o| tool_invocations : "SET NULL (analysis_record_id)"
+  analysis_plans {
+    uuid id PK
+    uuid conversation_id FK "unique with id"
+    uuid turn_id FK "unique"
+  }
+  analysis_records {
+    uuid id PK
+    uuid dataset_id FK
+    uuid conversation_id FK "NULL if manual; unique with id"
+  }
+  tool_invocations {
+    uuid id PK
+    uuid conversation_id FK "in both composite keys"
+    uuid plan_id FK
+    uuid analysis_record_id FK "nullable, unique"
+  }
 ```
 
 **`conversations`**
@@ -620,6 +636,7 @@ one transaction, so `pending` is never visible to clients. The conversation is
 | status | VARCHAR(30) | `validated` · `executing` · `completed` · `partially_completed` · `failed` · `cancelled` · `rejected` |
 | validation_issues | JSONB NULL | Last failed validation (audit) |
 | prompt_version | VARCHAR(20) | |
+| — | UNIQUE | `(id, conversation_id)`, the target of the `tool_invocations` FK |
 | created_at / updated_at | timestamptz | |
 
 **`tool_invocations`**
@@ -627,12 +644,13 @@ one transaction, so `pending` is never visible to clients. The conversation is
 | Column | Type | Notes |
 |---|---|---|
 | id | UUID PK | |
-| plan_id | UUID FK CASCADE | |
+| conversation_id | UUID NOT NULL | In both composite FKs, so plan, invocation and record share one conversation |
+| plan_id | UUID | Composite FK `(plan_id, conversation_id)` → `analysis_plans (id, conversation_id)` CASCADE |
 | step_no / step_id | SMALLINT / VARCHAR(20) | Order; `s1`… Each unique per plan |
 | tool_name | VARCHAR(50) | Registry name, e.g. `analysis.aggregate` |
 | arguments | JSONB | Validated request (`model_dump(mode="json")`) |
 | status | VARCHAR(20) | `pending` · `running` · `completed` · `failed` · `cancelled` |
-| analysis_record_id | UUID FK → analysis_records ON DELETE SET NULL, unique | The result lives there; **not duplicated** |
+| analysis_record_id | UUID NULL, unique | Composite FK `(analysis_record_id, conversation_id)` → `analysis_records (id, conversation_id)` `ON DELETE SET NULL (analysis_record_id)`. The result lives there; **not duplicated** |
 | error_code / error_message | VARCHAR / TEXT | User-safe |
 | started_at / finished_at / duration_ms | | |
 
@@ -681,6 +699,12 @@ This happens in its own transaction, separate from `llm_calls`.
 | origin | VARCHAR(20) NOT NULL, server default `manual` | `manual` · `assistant`; existing rows become `manual` |
 | conversation_id | UUID NULL, indexed | Set only for assistant analyses. Composite FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` CASCADE |
 | — | CHECK | `(origin = 'assistant') = (conversation_id IS NOT NULL)` |
+| — | UNIQUE | `(id, conversation_id)`, the target of the `tool_invocations` FK |
+
+On SQLite (main test suite only) the invocation → record FK covers
+`analysis_record_id` alone, because SQLite cannot set a single column of a
+composite key to NULL. Tests of wrong record links therefore run on PostgreSQL
+([M3.1 design §3.9](../PHASE_03_M3_1_DESIGN.md#39-provenance-integrity-d6-corrected)).
 
 `records.submit_analysis` gains optional `origin` and `conversation_id`
 arguments. The analysis API's list and detail responses gain the two fields

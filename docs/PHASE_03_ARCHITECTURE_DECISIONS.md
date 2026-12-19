@@ -260,6 +260,12 @@ route).
 - **Revised in M3.1 (D6):** the foreign key is
   `(conversation_id, dataset_id)` → `conversations (id, dataset_id)`, so an
   assistant record always matches its conversation's dataset.
+- **Corrected in M3.1 (D6):** `tool_invocations` also stores
+  `conversation_id`, and refers to its plan and its analysis record by
+  composite foreign keys that include it. An invocation cannot point at another
+  conversation's or dataset's record, or at a manual one. Deleting a record
+  clears only `analysis_record_id`. PostgreSQL enforces all of this; SQLite
+  keeps a simpler record link (M3.1 design §3.9).
 - Results are stored once, in `analysis_records`, and referenced everywhere
   else.
 
@@ -655,7 +661,7 @@ drafts. Details are in [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md) §13.
 | M3.1-D3 | `llm_usage_daily` key is `(usage_date, scope, scope_id)`, never NULL | Approved | Q17 |
 | M3.1-D4 | Budget: reserve, then settle, release or retain. HTTP errors are not assumed free | Approved, revised | Q17 |
 | M3.1-D5 | Dataset and readiness handlers become `def` | Approved | Q10, I2 |
-| M3.1-D6 | Composite foreign keys keep conversation, turn and dataset consistent | Approved | Q7 |
+| M3.1-D6 | Composite foreign keys keep conversation, turn and dataset consistent, including each tool invocation with its plan and analysis record | Approved, corrected | Q7 |
 | M3.1-D7 | Bounded dataset values in messages, with concrete size limits | Approved, revised | Q6, Q9 |
 | M3.1-D8 | Fixed `LOCAL_GUEST_ID` while the application is private; isolation in Phase 7 before public deployment | Approved, revised | Q19, U1 |
 | M3.1-D9 | A single assistant record can be deleted | Approved | Q17, U6 |

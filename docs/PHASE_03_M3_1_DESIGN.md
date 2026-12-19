@@ -1,9 +1,9 @@
 # Phase 3 M3.1 — Conversation Persistence: Architecture and Database Design
 
-> **Status: revised after review (2026-12-19); ready for final approval.**
-> D1–D13 are decided (§13). The figures and columns added by this revision are
-> listed in §13.1 for confirmation. Nothing here is implemented: no model,
-> migration or application code has changed, and M3.2 has not started.
+> **Status: approved; D6 corrected and verified on 2026-12-19.** D1–D13 are
+> decided (§13). The correction closes a provenance gap in `tool_invocations`
+> (§3.9). Nothing here is implemented: no model, migration or application code
+> has changed, and M3.2 has not started.
 
 Builds on [phases/PHASE_03.md](phases/PHASE_03.md) §7 and
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md)
@@ -44,6 +44,7 @@ scratch scripts that are not in the repository.
 | C4 | Usage is updated in the same transaction as the `llm_calls` insert | If the dataset is deleted mid-turn, the insert fails its foreign key and the rollback loses the usage | Settle usage first, in its own transaction |
 | C5 | Recovery fails the "linked" analysis records | The link is written after the analysis returns, so a crash during execution leaves a record with no link | Find them by `conversation_id`, and write the link when the record is created (§6.4) |
 | C6 | `conversation_id` is stored next to `turn_id` in three tables | Nothing stops the two from disagreeing | Composite foreign keys (§3) |
+| C7 | `tool_invocations` refers to its plan and analysis record by id alone. The first version of this document kept that | **Tested:** PostgreSQL accepted links to a record of another conversation, of another dataset, and to a manual record | `tool_invocations.conversation_id` and two composite foreign keys (§3.9) |
 
 The M3 brief's table list also omits **`llm_calls`**, which M1 approved. This
 design keeps it: it is the only per-call audit, and findings refer to it
@@ -63,7 +64,23 @@ erDiagram
   conversation_turns ||--o| analysis_plans : "CASCADE"
   conversation_turns ||--o{ llm_calls : "CASCADE"
   analysis_plans ||--o{ tool_invocations : "CASCADE"
-  analysis_records |o--o| tool_invocations : "SET NULL"
+  analysis_records |o--o| tool_invocations : "SET NULL (analysis_record_id)"
+  analysis_plans {
+    uuid id PK
+    uuid conversation_id FK "unique with id"
+    uuid turn_id FK "unique"
+  }
+  analysis_records {
+    uuid id PK
+    uuid dataset_id FK
+    uuid conversation_id FK "NULL if manual; unique with id"
+  }
+  tool_invocations {
+    uuid id PK
+    uuid conversation_id FK "in both composite keys"
+    uuid plan_id FK
+    uuid analysis_record_id FK "nullable, unique"
+  }
   llm_usage_daily {
     date usage_date PK
     varchar scope PK
@@ -169,7 +186,8 @@ analysis record in place, and its constraints and cascades were tested.
 | prompt_version | varchar(20) | no | |
 | created_at, updated_at | timestamptz | no | |
 
-- **Unique:** `(turn_id)`, at most one plan per turn. **Check:** status.
+- **Unique:** `(turn_id)`, at most one plan per turn; `(id, conversation_id)`,
+  the target of the `tool_invocations` FK. **Check:** status.
 - **Index:** `(conversation_id, created_at)`.
 
 ### 3.5 `tool_invocations`
@@ -177,17 +195,24 @@ analysis record in place, and its constraints and cascades were tested.
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | id | uuid | no | PK |
-| plan_id | uuid | no | FK → `analysis_plans` CASCADE |
+| conversation_id | uuid | no | Part of both composite FKs below |
+| plan_id | uuid | no | Composite FK → `analysis_plans` CASCADE |
 | step_no | smallint | no | Order; added because `s10` sorts before `s2` |
 | step_id | varchar(20) | no | `s1`… |
 | tool_name | varchar(50) | no | Registry name |
 | arguments | jsonb | no | Validated request |
 | status | varchar(20) | no | `pending` · `running` · `completed` · `failed` · `cancelled` |
-| analysis_record_id | uuid | yes | FK → `analysis_records` SET NULL |
+| analysis_record_id | uuid | yes | Composite FK → `analysis_records`; only this column is set to NULL |
 | error_code, error_message | varchar(40), text | yes | User-safe |
 | started_at, finished_at | timestamptz | yes | |
 | duration_ms | integer | yes | |
 
+- **FK:** `(plan_id, conversation_id)` → `analysis_plans (id, conversation_id)`
+  `ON DELETE CASCADE`.
+- **FK:** `(analysis_record_id, conversation_id)` →
+  `analysis_records (id, conversation_id)`
+  `ON DELETE SET NULL (analysis_record_id)`. PostgreSQL only; see §3.9 for
+  SQLite.
 - **Unique:** `(plan_id, step_no)`; `(plan_id, step_id)`;
   `(analysis_record_id)`.
 - **Check:** status; `step_no > 0`; `finished_at` set exactly for terminal
@@ -249,9 +274,69 @@ Metadata only; **no prompt or response content**.
   CASCADE. An assistant analysis therefore cannot point at a dataset other
   than its conversation's. Manual rows skip it because `conversation_id` is
   NULL.
+- **Unique:** `(id, conversation_id)`, the target of the `tool_invocations` FK.
 - **Check:** origin values;
   `(origin = 'assistant') = (conversation_id IS NOT NULL)`.
 - **Index:** partial, `(conversation_id) WHERE conversation_id IS NOT NULL`.
+
+### 3.9 Provenance integrity (D6, corrected)
+
+An invocation, its plan and its analysis record always belong to the same
+conversation, and therefore to the same dataset:
+
+```
+tool_invocations (plan_id, conversation_id)            → analysis_plans   (id, conversation_id)
+tool_invocations (analysis_record_id, conversation_id) → analysis_records (id, conversation_id)
+analysis_records (conversation_id, dataset_id)         → conversations    (id, dataset_id)
+```
+
+- A **manual** record has no `conversation_id`, so an invocation can never
+  match it.
+- A NULL `analysis_record_id` skips the second key. That is the normal state of
+  a step that has not run, has failed, or whose record was deleted.
+- `SET NULL` must name the column. A plain `SET NULL` would also clear
+  `conversation_id`, which is NOT NULL, so deleting a record would fail. The
+  column list needs PostgreSQL 15+ (we use 16) and **SQLAlchemy 2.0.40+**.
+  Versions 2.0.36 and 2.0.39 refuse to compile it. The lock files already pin
+  2.1.10, but `pyproject.toml` allows 2.0.36, so M3.2 must raise that bound.
+
+**PostgreSQL and SQLite.** PostgreSQL is authoritative. SQLite, used only by
+the main test suite, has no column list for `SET NULL`:
+
+| Constraint | PostgreSQL | SQLite |
+|---|---|---|
+| Invocation → plan, composite | Yes | Yes |
+| Invocation → record | Composite, `fk_invocations_record` | `analysis_record_id` only, `fk_invocations_record_sqlite`, plain `SET NULL` |
+| Link to another conversation's record or a manual one | Rejected | **Accepted** |
+
+Both versions are declared on the model with `ddl_if(dialect=…)`. Tests of
+rejected record links must therefore run in `tests/postgres`; a SQLite test
+cannot prove them.
+
+**Alembic.** Alembic ignores `ddl_if` when comparing, so `alembic check` would
+report the SQLite-only key as missing from PostgreSQL. M3.2 adds one
+`include_object` filter in `env.py`. It skips only a model-side foreign key
+with exactly that name; no comparison is turned off. Tested with the filter: a
+matching schema is clean, and these are still reported: a missing plan or
+record key, a record key with plain `SET NULL` or a single column, a missing
+unique constraint, an extra column, and a changed type.
+
+One case stays hidden: the SQLite-only key actually existing in PostgreSQL. It
+would be redundant rather than harmful. A PostgreSQL test must compare the
+exact list of foreign keys on `tool_invocations`.
+
+**Tested** on PostgreSQL 16, over the real migrations, with every step
+committed:
+
+| Case | Result |
+|---|---|
+| Plan and record of the same conversation; step without a record | Accepted |
+| Plan of another conversation | Rejected by the plan key |
+| Record of another conversation or dataset, or a manual record (insert or update) | Rejected by the record key |
+| Moving an invocation to another conversation | Rejected by the plan key |
+| Delete one record | Invocation unchanged except for its NULL link |
+| Delete a conversation or dataset | Cascades fully; other conversations, and manual records of a kept dataset, remain |
+| Records that existed before the change | Unchanged, `manual` |
 
 ---
 
@@ -261,6 +346,8 @@ Metadata only; **no prompt or response content**.
 
 `conversation → turn → analysis_plan → tool_invocation → analysis_record`.
 Results live only in `analysis_records.result`. Everything else refers to them.
+Composite foreign keys keep the whole chain within one conversation and one
+dataset (§3.9).
 
 ### 4.2 Deletion
 
@@ -703,19 +790,19 @@ Upgrade order follows the foreign keys:
 1. `conversations`
 2. `conversation_turns`
 3. `conversation_messages`, `analysis_plans`
-4. `analysis_records`: add columns, then FK, checks and index
+4. `analysis_records`: add columns, then unique constraint, FK, checks and index
 5. `tool_invocations`, `llm_calls`
 6. `llm_usage_daily`
 
 | Topic | Assessment |
 |---|---|
 | Existing rows | Become `manual` through the server default; no data migration. PostgreSQL 11+ does not rewrite the table |
-| Locks | The FK, checks and index briefly block writes to `analysis_records`. Use `SET LOCAL lock_timeout = '5s'`, so it fails and can be retried instead of queueing behind a long query |
+| Locks | The unique constraint, FK, checks and index briefly block writes to `analysis_records`. Use `SET LOCAL lock_timeout = '5s'`, so it fails and can be retried instead of queueing behind a long query |
 | Old code, new schema | Works: inserts without `origin` get `manual` |
 | New code, old schema | Fails. **Migrate before deploying the code** |
 | API | `origin` and `conversation_id` are added to analysis responses; nothing is removed |
 | Downgrade | Refused while conversation data exists (§9.1) |
-| Autogenerate | Review by hand: checks, partial indexes and `ddl_if` are not fully detected |
+| Autogenerate | Review by hand: checks, partial indexes and `ddl_if` are not fully detected. The migration is written for PostgreSQL and must not create the SQLite-only key (§3.9) |
 
 ### 9.1 Downgrade
 
@@ -747,13 +834,29 @@ restarts from zero after a later upgrade.
 2. Back up: `pg_dump -Fc` of the whole database, and check that the file can be
    read with `pg_restore --list`. The dump is the export. Uploaded files are
    not in it.
-3. Choose explicitly, by running SQL by hand:
-   - **Keep the results as manual analyses:**
-     `UPDATE analysis_records SET origin = 'manual', conversation_id = NULL WHERE origin = 'assistant';`
-     then `DELETE FROM conversations;`
-   - **Delete everything:** `DELETE FROM conversations;`, which also deletes
-     the assistant records.
+3. Choose explicitly, by running SQL by hand in one transaction.
+
+   **Keep the results as manual analyses:**
+
+   ```sql
+   BEGIN;
+   -- 1. Clear the links first: the composite FK blocks step 2 otherwise.
+   UPDATE tool_invocations SET analysis_record_id = NULL
+   WHERE analysis_record_id IS NOT NULL;
+   -- 2. Convert. Both columns in one statement: a CHECK ties them together.
+   UPDATE analysis_records SET origin = 'manual', conversation_id = NULL
+   WHERE origin = 'assistant';
+   -- 3. Only now delete, or the cascade would take the records too.
+   DELETE FROM conversations;
+   COMMIT;
+   ```
+
+   **Or delete everything:** `DELETE FROM conversations;`, which also deletes
+   the assistant records. No unlinking is needed.
 4. Run the downgrade again.
+
+Skipping the first statement fails safely: the foreign key rejects the
+conversion and the transaction changes nothing.
 
 There is no override flag: step 3 is the decision. **Operationally,** once
 conversations exist, rolling back the application means redeploying old code
@@ -761,8 +864,10 @@ on the new schema, which works (table above), rather than downgrading the
 database. To undo a downgrade, restore the dump; upgrading again only brings
 back empty tables.
 
-Tested: refused with data and nothing changed; succeeded after each choice with
-the expected records kept; succeeded on empty tables.
+Tested with the corrected schema: refused with data and nothing changed;
+converting without unlinking rejected and nothing changed; succeeded after each
+choice with the expected records kept; succeeded on empty tables; upgrading
+again worked.
 
 ---
 
@@ -771,7 +876,7 @@ the expected records kept; succeeded on empty tables.
 | Suite | Coverage |
 |---|---|
 | SQLite (default) | Model creation; engine is single, lazy, disposed and re-creatable; owner resolution; allowed and refused transitions; fingerprint; idempotency responses; all three ways of closing a reservation and both counters with the in-memory ledger; message and payload limits at and just over each bound. Partial indexes need both `postgresql_where` and `sqlite_where` |
-| PostgreSQL: schema | Upgrade from `c3d4e5f60781` with existing rows; downgrade refused with data and nothing lost, allowed without data, then upgrade again; `alembic check` clean; every constraint rejects bad data; the three deletion cases |
+| PostgreSQL: schema | Upgrade from `c3d4e5f60781` with existing rows; downgrade refused with data and nothing lost, allowed without data, then upgrade again; `alembic check` clean; every constraint rejects bad data; every case in §3.9, with committed rows; the exact foreign keys of `tool_invocations`; the three deletion cases; the §9.1 operator steps |
 | PostgreSQL: concurrency | Simultaneous starts, claims and reservations; finalise against recover; cancel against finalise; dataset deletion during a turn; no "idle in transaction" sessions |
 | PostgreSQL: budget | Survives conversation and dataset deletion and an engine restart; midnight crossing; crash leaves the reservation counted; mixed outcomes add up exactly |
 | PostgreSQL: pool | Connections stay within the limit under load; a dataset request succeeds while the pool is busy (regression test for F4) |
@@ -793,6 +898,7 @@ Fixture change: add `llm_usage_daily` to the `TRUNCATE` in
 | Synchronous turns need 150 s requests | Confirm locally before M5 and for the host in Phase 7; asynchronous execution needs no migration |
 | A database downgrade is blocked once conversations exist | Intended. Roll back the application without downgrading |
 | SQLite cannot show locking problems | Concurrency is tested only on PostgreSQL, which CI already runs |
+| SQLite accepts an invocation linked to the wrong record | Those tests run only on PostgreSQL (§3.9) |
 | Reading a conversation may write (recovery) | Only when a lease has expired; safe to repeat |
 | History grows without limit | Retention is Phase 7 |
 | Supabase can expose `public` tables through its API | Phase 7: enable row-level security or keep that API off |
@@ -827,8 +933,10 @@ returns its stored result.
 
 1. Change the handlers to `def`.
 2. Add the shared engine, settings, disposal and pool tests.
-3. Add the models and constants.
-4. Add the migration with the downgrade check, and test both directions.
+3. Raise the SQLAlchemy lower bound to 2.0.40, then add the models and
+   constants.
+4. Add the migration with the downgrade check and the `include_object` filter
+   (§3.9), and test both directions.
 5. Add the constraint and cascade tests.
 6. Run ruff, both test suites and a Docker Compose start.
 
@@ -839,7 +947,8 @@ M3.2 adds no endpoint and does not change any response.
 ## 13. Decision register
 
 All 13 decisions are settled. "Revised" means changed from the first version of
-this document at the 2026-12-19 review.
+this document at the 2026-12-19 review. "Corrected" means the decision stands,
+but its schema did not fully carry it out until the correction of the same day.
 
 | # | Decision | Status | Effect on M1 |
 |---|---|---|---|
@@ -848,7 +957,7 @@ this document at the 2026-12-19 review.
 | D3 | Budget key `(usage_date, scope, scope_id)`, `scope_id` never NULL, no `provider` | **Approved** | Corrects the M1 table |
 | D4 | Reserve per HTTP request; settle actual usage; release only if never sent; otherwise retain, HTTP errors included (§7) | **Approved, revised** | Amends Q17's budget text |
 | D5 | Dataset and readiness handlers become `def` with the shared engine | **Approved** | Amends Q10; closes I2 |
-| D6 | Composite foreign keys for conversation, turn and dataset consistency | **Approved** | Strengthens Q7 |
+| D6 | Composite foreign keys for conversation, turn and dataset consistency, including each tool invocation with its plan and analysis record (§3.9) | **Approved, corrected** | Strengthens Q7 |
 | D7 | Only offered category values and cited cells are stored, within the limits in §4.5 | **Approved, revised** | Clarifies Q6 and Q9 |
 | D8 | One `LOCAL_GUEST_ID` while the application is private; isolation before public deployment in Phase 7 (§4.3) | **Approved, revised** | Closes U1; confirms Q19 |
 | D9 | One assistant analysis record can be deleted; the invocation link becomes NULL | **Approved** | Closes U6 |
@@ -859,12 +968,12 @@ this document at the 2026-12-19 review.
 
 ### 13.1 Details added by this revision
 
-These carry out the decisions above and need only confirmation at final
-approval:
+These carry out the decisions above:
 
 | For | Detail | Affects the schema |
 |---|---|---|
 | D4 | Columns `retained_tokens` and `http_requests`; `calls` counts logical calls | Yes |
+| D6 | `tool_invocations.conversation_id`, two unique constraints and two composite FKs (§3.9) | Yes |
 | D7 | The limits in §4.5 | Only the two size CHECKs |
 | D11 | `conversations.provider` and `model` describe the latest accepted turn, not creation | No (already nullable) |
 | D12 | Any conversation blocks the downgrade; usage rows only cause a warning | No |

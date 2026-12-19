@@ -245,9 +245,12 @@ docker compose down -v
   `docs/phases/PHASE_03.md` and `docs/PHASE_03_ARCHITECTURE_DECISIONS.md`
   (Q1–Q20). Implement milestones in order, one at a time, and only after the
   previous milestone is approved.
-- M3.1 (database design, awaiting final approval) is in
+- M3.1 (database design, approved; provenance keys corrected) is in
   `docs/PHASE_03_M3_1_DESIGN.md`. Next are M3.2 (database), M3.3 (services) and
   M3.4 (API). Do not start M3.2 without approval.
+- Provenance between tool invocations, plans and analysis records is enforced by
+  PostgreSQL composite keys. SQLite cannot enforce it fully, so test it in
+  `tests/postgres` (M3.1 design §3.9).
 - The application stays private until Phase 7. One fixed `LOCAL_GUEST_ID` owns
   all conversations until then, but ownership checks stay in place.
 - Key rules: Groq via the OpenAI Python SDK (`LLM_PROVIDER`, `GROQ_API_KEY`,

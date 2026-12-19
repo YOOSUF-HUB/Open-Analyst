@@ -183,7 +183,9 @@ All schema changes must be tracked as versioned migration files.
 - Phase 3 (designed in M3.1, built in M3.2): `conversations` (exactly one guest or user
   owner), `conversation_turns`, `conversation_messages`, `analysis_plans`,
   `tool_invocations`, `llm_calls`, `llm_usage_daily`, and
-  `analysis_records.origin` + `conversation_id` — see
+  `analysis_records.origin` + `conversation_id`. Composite foreign keys keep
+  each tool invocation, its plan and its analysis record in one conversation
+  and dataset; PostgreSQL is authoritative, SQLite only approximates this — see
   [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.

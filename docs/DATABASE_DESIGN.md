@@ -142,8 +142,8 @@ of these tables exist yet.
 | `conversations` | One conversation per dataset thread; working state (pending clarification) | FK → `datasets` ON DELETE CASCADE; exactly one owner: CHECK `(owner_guest_id IS NULL) <> (owner_user_id IS NULL)` |
 | `conversation_turns` | One row per user message or clarification answer; status `pending` · `running` · `completed` · `failed` · `cancelled`; lease, cancel flag, progress | Unique `(conversation_id, client_message_id)`; partial unique `(conversation_id) WHERE status IN ('pending','running')` |
 | `conversation_messages` | Ordered user/assistant messages with structured payloads (clarifications, plans, verified findings with provenance) | Unique `(conversation_id, seq)`; composite FK `(turn_id, conversation_id)` → turn CASCADE; size CHECKs on content and payload |
-| `analysis_plans` | The validated plan of a turn | One per turn; composite FK → turn CASCADE |
-| `tool_invocations` | One row per plan step | `analysis_record_id` FK → `analysis_records` ON DELETE SET NULL, unique — results are referenced, not copied |
+| `analysis_plans` | The validated plan of a turn | One per turn; composite FK → turn CASCADE; unique `(id, conversation_id)` |
+| `tool_invocations` | One row per plan step; results are referenced, not copied | `conversation_id` NOT NULL; FK `(plan_id, conversation_id)` → `analysis_plans` CASCADE; FK `(analysis_record_id, conversation_id)` → `analysis_records` ON DELETE SET NULL `(analysis_record_id)`; `analysis_record_id` unique |
 | `llm_calls` | LLM call metadata: purpose, model, tokens, latency, status, context manifest — **no prompt or response content** | Composite FK → turn CASCADE |
 | `llm_usage_daily` | Daily usage per scope: actual, retained and reserved tokens, logical calls, HTTP requests | PK `(usage_date, scope, scope_id)`, never NULL. No foreign keys, so deleting conversations or datasets does not change it |
 
@@ -152,7 +152,13 @@ Planned additive change to **`analysis_records`**:
 | Column | Type | Notes |
 |---|---|---|
 | origin | VARCHAR(20) NOT NULL, default `manual` | `manual` · `assistant`; existing rows become `manual` |
-| conversation_id | UUID NULL | Set only for assistant analyses. FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` ON DELETE CASCADE; CHECK `(origin = 'assistant') = (conversation_id IS NOT NULL)` |
+| conversation_id | UUID NULL | Set only for assistant analyses. FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` ON DELETE CASCADE; CHECK `(origin = 'assistant') = (conversation_id IS NOT NULL)`; unique `(id, conversation_id)` |
+
+**Planned provenance integrity:** an invocation, its plan and its analysis
+record always share one conversation and one dataset. PostgreSQL enforces this.
+SQLite (tests only) links an invocation to its record by `analysis_record_id`
+alone, because it cannot set one column of a composite key to NULL. See the
+M3.1 design §3.9.
 
 **Planned deletion behaviour:**
 
@@ -160,11 +166,14 @@ Planned additive change to **`analysis_records`**:
   LLM-call rows and its assistant analysis records. Manual analysis records
   are untouched.
 - Deleting a dataset deletes its conversations and all its analysis records.
-- Deleting one assistant analysis record sets the invocation's link to NULL.
+- Deleting one assistant analysis record sets only the invocation's
+  `analysis_record_id` to NULL; the invocation and its conversation stay.
 
 **Planned downgrade behaviour:** the migration refuses to downgrade while any
 conversation or assistant analysis record exists, and deletes nothing. The
 operator must back up first and then remove or convert that data by hand.
+Converting assistant records to manual ones starts with clearing
+`tool_invocations.analysis_record_id`; the foreign key rejects it otherwise.
 Without such data it downgrades normally and keeps all manual records. See the
 M3.1 design §9.1.
 
