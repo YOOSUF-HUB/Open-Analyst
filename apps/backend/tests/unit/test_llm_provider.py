@@ -5,16 +5,18 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime
 
 import httpx2
 import pytest
 from pydantic import BaseModel, Field, SecretStr
 
-from app.services.llm.base import LLMMessage
+from app.services.llm.base import CallAccounting, LLMMessage, StructuredResult
 from app.services.llm.credentials import ProviderCredentials
 from app.services.llm.errors import (
     LLMAuthenticationError,
     LLMBudgetExceededError,
+    LLMBudgetUnavailableError,
     LLMConfigurationError,
     LLMContextLengthError,
     LLMError,
@@ -29,7 +31,8 @@ from app.services.llm.openai_compatible import (
     known_structured_mode,
     reset_structured_mode_cache,
 )
-from app.services.llm.usage import DailyTokenBudget, InMemoryUsageLedger
+from app.services.llm.usage import DailyTokenBudget, DayUsage, InMemoryUsageLedger
+from app.services.ownership import LOCAL_GUEST_ID, OwnerContext
 
 API_KEY = "gsk_test_secret_value_123"
 BASE_URL = "https://llm.test/openai/v1"
@@ -75,7 +78,7 @@ Responder = Callable[[httpx2.Request], httpx2.Response]
 
 
 class Recorder:
-    def __init__(self, responses: list[httpx2.Response | Exception]) -> None:
+    def __init__(self, responses: list[httpx2.Response | Exception | Responder]) -> None:
         self._responses = list(responses)
         self.requests: list[httpx2.Request] = []
 
@@ -84,7 +87,7 @@ class Recorder:
         item = self._responses.pop(0)
         if isinstance(item, Exception):
             raise item
-        return item
+        return item(request) if callable(item) else item
 
     def body(self, index: int) -> dict[str, object]:
         return json.loads(self.requests[index].content)
@@ -344,15 +347,161 @@ def test_retry_that_would_pass_the_deadline_is_not_attempted() -> None:
 
 
 def test_budget_blocks_requests_and_records_usage() -> None:
-    ledger = InMemoryUsageLedger()
-    budget = DailyTokenBudget(limit=20, ledger=ledger)
-    h = Harness([ok(), ok()], budget=budget)
-    h.run()  # 15 tokens recorded, still under 20
-    h.run()  # 30 tokens recorded
+    h, ledger = budgeted([ok(), ok()], limit=2100, max_output_tokens=1000)
+    h.run()
+    h.run()
+    assert ledger.usage(TODAY) == DayUsage(
+        input_tokens=22, output_tokens=8, calls=2, http_requests=2
+    )
+    h, _ = budgeted([], limit=500, max_output_tokens=1000)
     with pytest.raises(LLMBudgetExceededError) as info:
         h.run()
     assert info.value.retry_after is not None and info.value.retry_after > 0
-    assert len(h.recorder.requests) == 2
+    assert h.recorder.requests == []  # nothing was sent
+    used = info.value.accounting
+    assert (used.requests, used.unknown_requests, used.retained_tokens) == (0, 0, 0)
+
+
+# ---------------------------------------------------------------------------
+# Accounting per HTTP request (M3.1-D4)
+# ---------------------------------------------------------------------------
+
+TODAY = date(2026, 12, 19)
+OWNER = OwnerContext(kind="guest", guest_id=LOCAL_GUEST_ID)
+
+
+def budgeted(
+    responses: list[httpx2.Response | Exception], *, limit: int = 0, **kwargs: object
+) -> tuple[Harness, InMemoryUsageLedger]:
+    ledger = InMemoryUsageLedger()
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    budget = DailyTokenBudget(limit, ledger, now=lambda: now, owner=OWNER)
+    return Harness(responses, budget=budget, **kwargs), ledger
+
+
+def call(h: Harness) -> tuple[StructuredResult | LLMError, CallAccounting]:
+    try:
+        outcome: StructuredResult | LLMError = h.run()
+    except LLMError as exc:
+        outcome = exc
+    assert outcome.accounting is not None
+    return outcome, outcome.accounting
+
+
+UNKNOWN = [
+    httpx2.ReadTimeout("x"),
+    httpx2.WriteTimeout("x"),
+    httpx2.WriteError("x"),
+    httpx2.RemoteProtocolError("x"),
+    httpx2.ProxyError("x"),
+    error(500),
+    error(429),
+    error(401),
+    error(404),
+    error(413),
+    error(400, "temperature must be <= 2"),
+    httpx2.Response(200, json=chat_body(VALID)),  # no usage
+    httpx2.Response(200, text="<html>", headers={"content-type": "text/html"}),
+    httpx2.Response(200, text="{oops", headers={"content-type": "application/json"}),
+    httpx2.Response(200, json={"choices": [{"message": None}]}),
+]
+
+
+@pytest.mark.parametrize("response", UNKNOWN, ids=range(len(UNKNOWN)))
+def test_unknown_usage_is_retained_not_estimated(response: httpx2.Response | Exception) -> None:
+    h, ledger = budgeted([response], max_retries=0)
+    _, used = call(h)
+    assert (used.requests, used.reported_requests, used.unknown_requests) == (1, 0, 1)
+    assert (used.input_tokens, used.output_tokens) == (0, 0)
+    assert used.retained_tokens > 2000  # the whole reservation
+    expected = DayUsage(retained_tokens=used.retained_tokens, calls=1, http_requests=1)
+    assert ledger.usage(TODAY) == ledger.usage(TODAY, OWNER) == expected
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx2.ConnectError("x"), httpx2.ConnectTimeout("x"), httpx2.PoolTimeout("x")]
+)
+def test_request_that_was_never_sent_is_released(failure: Exception) -> None:
+    h, ledger = budgeted([failure], max_retries=0)
+    _, used = call(h)
+    assert (used.requests, used.retained_tokens) == (0, 0)
+    assert ledger.usage(TODAY) == DayUsage(calls=1)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        ok(),
+        ok(None, refusal="no"),
+        ok("not json"),
+        ok("{", finish_reason="length"),
+        httpx2.Response(200, json=chat_body(VALID, usage=USAGE) | {"choices": []}),
+        httpx2.Response(500, json={"error": {"message": "x"}, "usage": USAGE}),
+    ],
+)
+def test_reported_usage_is_settled(response: httpx2.Response) -> None:
+    # Invalid output is repaired once; that request never reaches the provider.
+    h, ledger = budgeted([response, httpx2.ConnectError("x")], max_retries=0)
+    _, used = call(h)
+    assert (used.requests, used.reported_requests) == (1, 1)
+    assert (used.input_tokens, used.output_tokens, used.retained_tokens) == (11, 4, 0)
+    assert ledger.usage(TODAY) == DayUsage(11, 4, calls=1, http_requests=1)
+
+
+def test_retry_after_a_timeout_has_both_kinds_of_usage() -> None:
+    h, ledger = budgeted([httpx2.ReadTimeout("x"), ok()])
+    outcome, used = call(h)
+    assert isinstance(outcome, StructuredResult) and outcome.requests == 2
+    assert (used.attempts, used.reported_requests, used.unknown_requests) == (1, 1, 1)
+    row = ledger.usage(TODAY)
+    assert (row.calls, row.http_requests, row.reserved_tokens) == (1, 2, 0)
+    assert (row.input_tokens, row.retained_tokens) == (11, used.retained_tokens)
+
+
+def test_repair_and_mode_fallback_each_reserve_once() -> None:
+    unsupported = error(400, "response_format `json_schema` is not supported with this model")
+    h, ledger = budgeted([unsupported, ok("not json"), ok()])
+    _, used = call(h)
+    assert (used.attempts, used.requests, used.unknown_requests) == (2, 3, 1)
+    assert used.structured_mode == "json_object"
+    row = ledger.usage(TODAY)
+    assert (row.calls, row.http_requests, row.input_tokens) == (1, 3, 22)
+
+
+def test_unexpected_exception_still_retains(monkeypatch: pytest.MonkeyPatch) -> None:
+    h, ledger = budgeted([])
+
+    def interrupted(**_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(h.provider._client.chat.completions, "create", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        h.run()
+    row = ledger.usage(TODAY)
+    assert row.reserved_tokens == 0 and row.retained_tokens > 0
+
+
+def test_unrecordable_usage_sends_nothing_even_without_a_limit() -> None:
+    class Down(InMemoryUsageLedger):
+        def reserve(self, *args: object, **kwargs: object):
+            raise LLMBudgetUnavailableError()
+
+    h = Harness([ok()], budget=DailyTokenBudget(0, Down()))
+    with pytest.raises(LLMBudgetUnavailableError):
+        h.run()
+    assert h.recorder.requests == []
+
+
+def test_malformed_success_is_a_typed_error_and_not_retried() -> None:
+    h = Harness([UNKNOWN[12], ok()])
+    with pytest.raises(LLMUnavailableError):
+        h.run()
+    assert len(h.recorder.requests) == 1
+
+
+def test_provider_without_a_budget_still_reports_accounting() -> None:
+    _, used = call(Harness([ok()]))
+    assert (used.requests, used.input_tokens) == (1, 11)
 
 
 def test_logs_never_contain_prompt_output_or_key(caplog: pytest.LogCaptureFixture) -> None:

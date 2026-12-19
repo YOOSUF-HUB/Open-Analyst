@@ -14,7 +14,8 @@ import logging
 import random
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal, TypeVar
 
@@ -23,6 +24,7 @@ import openai
 from pydantic import BaseModel, ValidationError
 
 from app.services.llm.base import (
+    CallAccounting,
     LLMCapabilities,
     LLMMessage,
     LLMUsage,
@@ -55,7 +57,12 @@ from app.services.llm.structured import (
     schema_instruction,
     validate_output,
 )
-from app.services.llm.usage import DailyTokenBudget, estimate_tokens
+from app.services.llm.usage import (
+    DailyTokenBudget,
+    Reservation,
+    estimate_tokens,
+    reservation_tokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +132,104 @@ class _Transient(Exception):
         super().__init__(type(error).__name__)
         self.error = error
         self.retry_after = retry_after
+
+
+# The only failures that prove a request was not sent.  Everything else, HTTP
+# error statuses included, may have been charged (M3.1-D4).
+_NEVER_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
+
+
+def _reported_usage(reported: object) -> LLMUsage | None:
+    """The provider's own token counts, from an SDK object or an error body."""
+
+    def count(name: str) -> int | None:
+        value = reported.get(name) if isinstance(reported, Mapping) else None
+        if value is None:
+            value = getattr(reported, name, None)
+        valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        return value if valid else None
+
+    prompt, completion = count("prompt_tokens"), count("completion_tokens")
+    if prompt is None or completion is None:
+        return None
+    return LLMUsage(prompt_tokens=prompt, completion_tokens=completion)
+
+
+def _error_usage(exc: openai.APIStatusError) -> LLMUsage | None:
+    """Usage in an error response.  ``exc.body`` holds only its ``error`` part."""
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return None
+    return _reported_usage(body.get("usage")) if isinstance(body, Mapping) else None
+
+
+class _RequestAccount:
+    """The usage of one HTTP request; closed at most once."""
+
+    def __init__(self, tally: _Tally, reservation: Reservation | None, tokens: int) -> None:
+        self._tally, self._reservation, self._tokens = tally, reservation, tokens
+        self.open = True
+
+    def settle(self, usage: LLMUsage) -> None:
+        self.open = False
+        self._tally.reported_requests += 1
+        self._tally.reported += usage
+        if self._reservation is not None:
+            self._tally.budget.settle(self._reservation, usage)
+
+    def release(self) -> None:
+        self.open = False
+        if self._reservation is not None:
+            self._tally.budget.release(self._reservation)
+
+    def retain(self) -> None:
+        self.open = False
+        self._tally.unknown_requests += 1
+        self._tally.retained_tokens += self._tokens
+        if self._reservation is not None:
+            self._tally.budget.retain(self._reservation)
+
+
+class _Tally:
+    """Usage of one ``generate_structured`` call, over all its requests."""
+
+    def __init__(self, budget: DailyTokenBudget | None) -> None:
+        self.budget = budget
+        self.attempts = 0
+        self.reported_requests = 0
+        self.unknown_requests = 0
+        self.reported = LLMUsage()
+        self.retained_tokens = 0
+        self._first_request = True
+
+    @contextmanager
+    def request(self, tokens: int) -> Iterator[_RequestAccount]:
+        """Reserve before the body runs.  If the body ends without closing the
+        request, whatever the reason, its usage is unknown: retain it."""
+        reservation = None
+        if self.budget is not None:
+            reservation = self.budget.reserve(tokens, first_request=self._first_request)
+        self._first_request = False
+        account = _RequestAccount(self, reservation, tokens)
+        try:
+            yield account
+        finally:
+            if account.open:
+                account.retain()
+
+    def report(self, mode: StructuredMode, latency_ms: int) -> CallAccounting:
+        return CallAccounting(
+            attempts=self.attempts,
+            requests=self.reported_requests + self.unknown_requests,
+            reported_requests=self.reported_requests,
+            unknown_requests=self.unknown_requests,
+            input_tokens=self.reported.prompt_tokens,
+            output_tokens=self.reported.completion_tokens,
+            retained_tokens=self.retained_tokens,
+            structured_mode=mode,
+            latency_ms=latency_ms,
+        )
 
 
 def _error_details(exc: openai.APIStatusError) -> tuple[str, str, str | None]:
@@ -219,7 +324,39 @@ class OpenAICompatibleProvider:
         timeout_s: float,
         max_output_tokens: int | None = None,
     ) -> StructuredResult[T]:
-        deadline = Deadline(timeout_s, self._clock)
+        started = self._clock()
+        tally = _Tally(self._budget)
+
+        def accounting() -> CallAccounting:
+            return tally.report(
+                self._effective_mode(), max(int((self._clock() - started) * 1000), 0)
+            )
+
+        try:
+            result = self._generate(
+                messages,
+                schema,
+                purpose,
+                Deadline(timeout_s, self._clock),
+                max_output_tokens,
+                tally,
+            )
+        except LLMError as exc:
+            exc.accounting = accounting()
+            raise
+        return result.model_copy(update={"accounting": accounting()})
+
+    # -- internals ---------------------------------------------------------
+
+    def _generate(
+        self,
+        messages: Sequence[LLMMessage],
+        schema: type[T],
+        purpose: str,
+        deadline: Deadline,
+        max_output_tokens: int | None,
+        tally: _Tally,
+    ) -> StructuredResult[T]:
         started = self._clock()
         conversation = list(messages)
         total_usage = LLMUsage()
@@ -227,9 +364,10 @@ class OpenAICompatibleProvider:
         mode = self._effective_mode()
 
         for attempt in (1, 2):
+            tally.attempts = attempt
             try:
                 completion, sent = self._complete(
-                    conversation, schema, mode, deadline, purpose, max_output_tokens
+                    conversation, schema, mode, deadline, purpose, max_output_tokens, tally
                 )
                 requests += sent
                 total_usage = total_usage + completion.usage
@@ -278,8 +416,6 @@ class OpenAICompatibleProvider:
             )
         raise LLMOutputValidationError()  # pragma: no cover - loop always returns or raises
 
-    # -- internals ---------------------------------------------------------
-
     def _parse(self, completion: _Completion, schema: type[T]) -> T:
         if completion.finish_reason == "length":
             raise _InvalidGeneration(
@@ -301,6 +437,7 @@ class OpenAICompatibleProvider:
         deadline: Deadline,
         purpose: str,
         max_output_tokens: int | None,
+        tally: _Tally,
     ) -> tuple[_Completion, int]:
         """One generation with transient retries and a one-time mode fallback.
 
@@ -310,14 +447,15 @@ class OpenAICompatibleProvider:
         requests = 0
         retry_index = 0
         while True:
-            if self._budget is not None:
-                self._budget.check()
             remaining = deadline.remaining()
             if remaining <= 0:
                 raise LLMTimeoutError()
             requests += 1
             try:
-                return self._request(messages, schema, mode, remaining, max_output_tokens), requests
+                completion = self._request(
+                    messages, schema, mode, remaining, max_output_tokens, tally
+                )
+                return completion, requests
             except _ResponseFormatUnsupported:
                 if mode == "json_schema" and self._mode_setting == "auto":
                     with _fallback_lock:
@@ -360,51 +498,67 @@ class OpenAICompatibleProvider:
         mode: StructuredMode,
         remaining_s: float,
         max_output_tokens: int | None,
+        tally: _Tally,
     ) -> _Completion:
         payload = list(messages)
         if mode == "json_object":
             payload = [schema_instruction(schema), *payload]
+        response_format = response_format_for(schema, mode)
+        output_limit = max_output_tokens or self._max_output_tokens
         read_timeout = min(self._request_timeout_s, remaining_s)
-        try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": m.role, "content": m.content} for m in payload],
-                response_format=response_format_for(schema, mode),  # type: ignore[arg-type]
-                temperature=self._temperature,
-                max_completion_tokens=max_output_tokens or self._max_output_tokens,
-                timeout=httpx2.Timeout(
-                    read_timeout, connect=min(CONNECT_TIMEOUT_SECONDS, read_timeout)
-                ),
-            )
-        except openai.APITimeoutError:
-            raise _Transient(LLMTimeoutError()) from None
-        except openai.APIConnectionError:
-            raise _Transient(LLMUnavailableError()) from None
-        except openai.APIStatusError as exc:
-            raise self._map_status_error(exc) from None
+        with tally.request(reservation_tokens(payload, response_format, output_limit)) as account:
+            try:
+                response = self._client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": m.role, "content": m.content} for m in payload],
+                    response_format=response_format,  # type: ignore[arg-type]
+                    temperature=self._temperature,
+                    max_completion_tokens=output_limit,
+                    timeout=httpx2.Timeout(
+                        read_timeout, connect=min(CONNECT_TIMEOUT_SECONDS, read_timeout)
+                    ),
+                )
+            except openai.APIConnectionError as exc:  # includes APITimeoutError
+                # The SDK keeps the transport error as the cause.
+                if isinstance(exc.__cause__, _NEVER_SENT):
+                    account.release()
+                timed_out = isinstance(exc, openai.APITimeoutError)
+                raise _Transient(
+                    LLMTimeoutError() if timed_out else LLMUnavailableError()
+                ) from None
+            except openai.APIStatusError as exc:
+                usage = _error_usage(exc)
+                if usage is not None:
+                    account.settle(usage)
+                raise self._map_status_error(exc) from None
+            except (openai.APIError, ValueError):
+                # A success status with a body that is not valid JSON.
+                raise LLMUnavailableError() from None
 
-        if not response.choices:
-            raise _InvalidGeneration(["the response contained no choices"], None)
-        choice = response.choices[0]
-        content = choice.message.content
-        usage = self._usage(response.usage, payload, content)
-        if self._budget is not None:
-            self._budget.record(usage)
-        if getattr(choice.message, "refusal", None) or choice.finish_reason == "content_filter":
+            usage = _reported_usage(getattr(response, "usage", None))
+            if usage is not None:
+                account.settle(usage)
+
+        try:
+            if not response.choices:
+                raise _InvalidGeneration(["the response contained no choices"], None)
+            choice = response.choices[0]
+            content, finish_reason = choice.message.content, choice.finish_reason
+            refused = getattr(choice.message, "refusal", None) or finish_reason == "content_filter"
+        except (AttributeError, TypeError, LookupError):
+            raise LLMUnavailableError() from None  # not a chat completion
+        if refused:
             raise LLMRefusalError()
         return _Completion(
             content=content,
-            usage=usage,
-            finish_reason=choice.finish_reason,
+            usage=usage or self._estimated_usage(payload, content),
+            finish_reason=finish_reason,
             mode=mode,
         )
 
     @staticmethod
-    def _usage(reported: object, payload: Sequence[LLMMessage], content: str | None) -> LLMUsage:
-        prompt = getattr(reported, "prompt_tokens", None)
-        completion = getattr(reported, "completion_tokens", None)
-        if isinstance(prompt, int) and isinstance(completion, int):
-            return LLMUsage(prompt_tokens=prompt, completion_tokens=completion)
+    def _estimated_usage(payload: Sequence[LLMMessage], content: str | None) -> LLMUsage:
+        """For ``StructuredResult.usage`` only.  The budget never uses estimates."""
         return LLMUsage(
             prompt_tokens=sum(estimate_tokens(m.content) for m in payload),
             completion_tokens=estimate_tokens(content or ""),

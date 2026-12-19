@@ -80,9 +80,9 @@ open-analyst/
 - `exceptions.py` — Global exception handlers
 - `api/v1/router.py` — API v1 router aggregation
 - `api/v1/routes/` — Individual route modules
-- `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, `UTCDateTime` type)
+- `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, conversation and LLM usage tables, `UTCDateTime` type)
 - `schemas/` — Pydantic request/response models
-- `services/` — ingestion, profiling, storage, analysis (DuckDB engine, records), llm (provider layer)
+- `services/` — ingestion, profiling, storage, analysis (DuckDB engine, records), llm (provider layer, token budget), conversation (persistence), `ownership.py`
 
 **API versioning:** All endpoints are under `/api/v1`.
 
@@ -245,9 +245,22 @@ docker compose down -v
   `docs/phases/PHASE_03.md` and `docs/PHASE_03_ARCHITECTURE_DECISIONS.md`
   (Q1–Q20). Implement milestones in order, one at a time, and only after the
   previous milestone is approved.
-- M3.1 (database design, awaiting final approval) is in
-  `docs/PHASE_03_M3_1_DESIGN.md`. Next are M3.2 (database), M3.3 (services) and
-  M3.4 (API). Do not start M3.2 without approval.
+- M3.1 (database design, approved; provenance keys corrected) is in
+  `docs/PHASE_03_M3_1_DESIGN.md`. M3.2 (database foundation) and M3.3
+  (persistence services) are implemented. Next is M3.4 (conversation API). Do
+  not start it without approval.
+- Handlers that use the database must be plain `def`, never `async def`: the
+  connection pool is shared, and waiting for it must not block the event loop.
+- Transactions that change more than one conversation table use the helpers in
+  `services/conversation/locking.py`: dataset first, then conversation, then
+  downwards (M3.1 design §6.5). Never keep a transaction open during an LLM
+  request or a DuckDB run. Test locking in `tests/postgres`; SQLite cannot.
+- Every LLM request is reserved in `llm_usage_daily` before it is sent. Never
+  fall back to the in-memory ledger; only tests pass it in. Record unknown token
+  usage as unknown, never as an estimate.
+- Provenance between tool invocations, plans and analysis records is enforced by
+  PostgreSQL composite keys. SQLite cannot enforce it fully, so test it in
+  `tests/postgres` (M3.1 design §3.9).
 - The application stays private until Phase 7. One fixed `LOCAL_GUEST_ID` owns
   all conversations until then, but ownership checks stay in place.
 - Key rules: Groq via the OpenAI Python SDK (`LLM_PROVIDER`, `GROQ_API_KEY`,
@@ -263,9 +276,21 @@ docker compose down -v
   retries, typed errors, usage/budget, `FakeProvider`), LLM settings,
   `GET /api/v1/assistant/status`, opt-in `pytest -m llm_live` check, lock files
 
+**Implemented (Phase 3 M3.2 — database foundation):**
+- One shared engine and connection pool (`app/database.py`, `DB_POOL_*`
+  settings); pool exhaustion returns 503 with `Retry-After`
+- Conversation and LLM usage tables, `analysis_records.origin` and
+  `conversation_id` (models and one migration)
+
+**Implemented (Phase 3 M3.3 — persistence services; not called by any route yet):**
+- `services/ownership.py` and `services/conversation`: conversations, messages,
+  turn lifecycle with recovery, plans and steps, LLM call audit
+- `submit_analysis(..., provenance=...)` for assistant analyses
+- Token budget stored in PostgreSQL (`services/llm/ledger.py`)
+
 **NOT implemented yet — do not add prematurely:**
 - Natural-language analysis: nothing calls the provider yet (Phase 3, M5)
-- Conversation tables, services and CRUD API (Phase 3, M3.2–M3.4)
+- Conversation CRUD API (Phase 3, M3.4)
 - LangGraph workflows and turn processing (Phase 3, M5)
 - Background job infrastructure (no Redis/Celery)
 - Authentication, guest sessions and BYOK (Phase 7)

@@ -24,13 +24,14 @@ from typing import TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.services.llm.base import (
+    CallAccounting,
     LLMCapabilities,
     LLMMessage,
     LLMUsage,
     StructuredMode,
     StructuredResult,
 )
-from app.services.llm.errors import LLMOutputValidationError
+from app.services.llm.errors import LLMError, LLMOutputValidationError
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -90,6 +91,8 @@ class FakeProvider:
         step = self._script.pop(0)
         if callable(step) and not isinstance(step, (BaseModel, BaseException, type)):
             step = step(messages, schema)
+        if isinstance(step, LLMError) and step.accounting is None:
+            step.accounting = self._accounting(reported=False)
         if isinstance(step, BaseException):
             raise step
         value = self._coerce(step, schema)
@@ -101,6 +104,21 @@ class FakeProvider:
             latency_ms=0,
             attempts=1,
             requests=1,
+            accounting=self._accounting(reported=True),
+        )
+
+    def _accounting(self, *, reported: bool) -> CallAccounting:
+        """One request; a scripted error leaves its usage unknown."""
+        return CallAccounting(
+            attempts=1,
+            requests=1,
+            reported_requests=int(reported),
+            unknown_requests=int(not reported),
+            input_tokens=self._usage.prompt_tokens if reported else 0,
+            output_tokens=self._usage.completion_tokens if reported else 0,
+            retained_tokens=0 if reported else max(self._usage.total_tokens, 1),
+            structured_mode=self.capabilities.structured_output,
+            latency_ms=0,
         )
 
     @staticmethod

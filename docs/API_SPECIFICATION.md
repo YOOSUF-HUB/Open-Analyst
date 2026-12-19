@@ -15,6 +15,11 @@
 }
 ```
 
+Any endpoint that uses the database can return `503` with `Retry-After: 5` when
+no database connection becomes free in time. It is safe to retry. An analysis
+whose result cannot be saved still returns the documented `500` with
+`X-Analysis-Record-Id`.
+
 Validation errors return a list of objects:
 ```json
 {

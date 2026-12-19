@@ -4,12 +4,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.api.v1.router import api_router
 from app.config import get_settings
-from app.exceptions import unhandled_exception_handler
+from app.database import dispose_engine
+from app.exceptions import pool_timeout_handler, unhandled_exception_handler
 from app.logging_config import configure_logging
-from app.services.llm.factory import close_shared_http_client
+from app.services.llm.factory import close_shared_http_client, settle_pending_usage
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -19,8 +21,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     logger.info("Open Analyst API starting — environment=%s", settings.environment)
-    yield
-    close_shared_http_client()
+    try:
+        yield
+    finally:
+        try:
+            settle_pending_usage()  # needs the database; never raises
+            close_shared_http_client()
+        finally:
+            dispose_engine()
     logger.info("Open Analyst API shutting down")
 
 
@@ -47,6 +55,7 @@ def create_app() -> FastAPI:
         expose_headers=["Location", "Retry-After", "X-Analysis-Record-Id"],
     )
 
+    app.add_exception_handler(PoolTimeoutError, pool_timeout_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
     app.include_router(api_router)
 

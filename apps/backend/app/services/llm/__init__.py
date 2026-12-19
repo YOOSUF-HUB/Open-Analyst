@@ -1,6 +1,7 @@
 """LLM provider layer (Phase 3, M2).  Agent code depends only on ``LLMProvider``."""
 
 from app.services.llm.base import (
+    CallAccounting,
     LLMCapabilities,
     LLMMessage,
     LLMProvider,
@@ -10,6 +11,7 @@ from app.services.llm.base import (
 from app.services.llm.errors import (
     LLMAuthenticationError,
     LLMBudgetExceededError,
+    LLMBudgetUnavailableError,
     LLMConfigurationError,
     LLMContextLengthError,
     LLMError,
@@ -21,8 +23,10 @@ from app.services.llm.errors import (
 )
 
 __all__ = [
+    "CallAccounting",
     "LLMAuthenticationError",
     "LLMBudgetExceededError",
+    "LLMBudgetUnavailableError",
     "LLMCapabilities",
     "LLMConfigurationError",
     "LLMContextLengthError",

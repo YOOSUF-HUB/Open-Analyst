@@ -32,6 +32,8 @@ from app.services.ingestion.validators import (
 from app.services.profiling.profiler import build_preview, profile_dataframe
 from app.services.storage.local import get_storage
 
+# Handlers are plain ``def``: they do blocking database and file work, so
+# FastAPI runs them in its threadpool instead of on the event loop.
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -52,7 +54,7 @@ def _get_dataset_or_404(dataset_id: uuid.UUID, db: Session) -> Dataset:
 
 
 @router.post("/upload", status_code=201, response_model=DatasetUploadResponse)
-async def upload_dataset(
+def upload_dataset(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> DatasetUploadResponse:
@@ -76,7 +78,7 @@ async def upload_dataset(
 
     # Read file into memory (bounded by max size + 1 byte to detect oversize)
     max_bytes = settings.max_upload_size_bytes
-    data = await file.read(max_bytes + 1)
+    data = file.file.read(max_bytes + 1)
 
     try:
         validate_file_size(len(data), max_bytes)
@@ -113,7 +115,16 @@ async def upload_dataset(
         status=DatasetStatus.UPLOADED,
     )
     db.add(dataset)
-    db.flush()
+    try:
+        db.flush()
+    except Exception:
+        # No row refers to the stored file (for example, no free connection).
+        _delete_storage_file(storage, storage_key, dataset_id)
+        raise
+
+    # Success responses below are built before the commit.  Afterwards, reading
+    # the row would need a second connection, and failing to get one would
+    # report (and clean up) an upload that had in fact succeeded.
 
     # CSV: profile immediately
     if ext == ".csv":
@@ -124,9 +135,8 @@ async def upload_dataset(
             dataset.column_count = profile.dataset.column_count
             dataset.status = DatasetStatus.PROFILED
             dataset.profile_summary = profile.model_dump()
-            db.commit()
-            db.refresh(dataset)
-            return DatasetUploadResponse(
+            db.flush()
+            response = DatasetUploadResponse(
                 dataset_id=dataset.id,
                 original_filename=dataset.original_filename,
                 file_type=dataset.file_type,
@@ -135,6 +145,8 @@ async def upload_dataset(
                 profile=profile,
                 created_at=dataset.created_at,
             )
+            db.commit()
+            return response
         except ValueError as exc:
             dataset.status = DatasetStatus.FAILED
             dataset.error_message = str(exc)
@@ -180,9 +192,8 @@ async def upload_dataset(
             dataset.column_count = profile.dataset.column_count
             dataset.status = DatasetStatus.PROFILED
             dataset.profile_summary = profile.model_dump()
-            db.commit()
-            db.refresh(dataset)
-            return DatasetUploadResponse(
+            db.flush()
+            response = DatasetUploadResponse(
                 dataset_id=dataset.id,
                 original_filename=dataset.original_filename,
                 file_type=dataset.file_type,
@@ -192,6 +203,8 @@ async def upload_dataset(
                 profile=profile,
                 created_at=dataset.created_at,
             )
+            db.commit()
+            return response
         except ValueError as exc:
             dataset.status = DatasetStatus.FAILED
             dataset.error_message = str(exc)
@@ -200,9 +213,8 @@ async def upload_dataset(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     else:
         dataset.status = DatasetStatus.NEEDS_SHEET_SELECTION
-        db.commit()
-        db.refresh(dataset)
-        return DatasetUploadResponse(
+        db.flush()
+        response = DatasetUploadResponse(
             dataset_id=dataset.id,
             original_filename=dataset.original_filename,
             file_type=dataset.file_type,
@@ -211,10 +223,12 @@ async def upload_dataset(
             sheet_names=sheet_names,
             created_at=dataset.created_at,
         )
+        db.commit()
+        return response
 
 
 @router.post("/{dataset_id}/profile", response_model=DatasetUploadResponse)
-async def select_sheet_and_profile(
+def select_sheet_and_profile(
     dataset_id: uuid.UUID,
     request: SheetSelectionRequest,
     db: Session = Depends(get_db),
@@ -271,7 +285,7 @@ async def select_sheet_and_profile(
 
 
 @router.get("/{dataset_id}", response_model=DatasetMetadataResponse)
-async def get_dataset(
+def get_dataset(
     dataset_id: uuid.UUID,
     db: Session = Depends(get_db),
 ) -> DatasetMetadataResponse:
@@ -293,7 +307,7 @@ async def get_dataset(
 
 
 @router.get("/{dataset_id}/profile", response_model=ProfileSummary)
-async def get_profile(
+def get_profile(
     dataset_id: uuid.UUID,
     db: Session = Depends(get_db),
 ) -> ProfileSummary:
@@ -307,7 +321,7 @@ async def get_profile(
 
 
 @router.get("/{dataset_id}/preview", response_model=PreviewResponse)
-async def get_preview(
+def get_preview(
     dataset_id: uuid.UUID,
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -348,7 +362,7 @@ async def get_preview(
 
 
 @router.delete("/{dataset_id}", response_model=DeleteResponse)
-async def delete_dataset(
+def delete_dataset(
     dataset_id: uuid.UUID,
     db: Session = Depends(get_db),
 ) -> DeleteResponse:

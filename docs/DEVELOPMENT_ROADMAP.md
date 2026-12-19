@@ -7,7 +7,7 @@
 | 0 | Project Foundation | Infrastructure, CI, health endpoints | Complete |
 | 1 | Data Ingestion | File upload, storage, schema detection | Complete |
 | 2 | Deterministic Analysis Engine | Filtering, sorting, aggregation, statistics, correlation | Complete |
-| 3 | Conversational Analysis | LLM integration, conversations, clarification, verified findings | **Current** (M1 architecture approved; implementation not started) |
+| 3 | Conversational Analysis | LLM integration, conversations, clarification, verified findings | **Current** (M1, M2, M3.1 and M3.2 done; see below) |
 | 4 | Reports and Export | AI report narratives, export, session timelines | Planned |
 | 5 | Advanced Analytics | ML, forecasting, feature analysis | Planned |
 | 6 | Self-Hosted Support | Ollama, full self-hosting | Planned |
@@ -79,7 +79,8 @@ comes from the deterministic engine and is verified by code.
 
 **Status:** M1 (architecture and technical decisions) and M2 (LLM provider
 layer, verified against Groq `openai/gpt-oss-120b`) are complete and merged.
-M3.1 (database design) is awaiting final approval. M3.2–M7 not started.
+M3.1 (database design) is approved; M3.2 (database foundation) and M3.3
+(persistence services) are implemented. M3.4–M7 not started.
 
 **Milestones:**
 

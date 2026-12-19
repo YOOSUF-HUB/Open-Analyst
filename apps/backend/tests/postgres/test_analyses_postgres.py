@@ -100,7 +100,8 @@ def test_migrated_schema(pg_engine: Engine) -> None:
         on_delete = conn.execute(
             text(
                 "SELECT confdeltype FROM pg_constraint "
-                "WHERE conrelid = 'analysis_records'::regclass AND contype = 'f'"
+                "WHERE conrelid = 'analysis_records'::regclass AND contype = 'f' "
+                "AND confrelid = 'datasets'::regclass"
             )
         ).scalar_one()
         assert on_delete == "c"  # ON DELETE CASCADE
@@ -109,7 +110,7 @@ def test_migrated_schema(pg_engine: Engine) -> None:
         ).scalars()
         assert "ix_analysis_records_dataset_id" in set(indexes)
         head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert head == "c3d4e5f60781"
+        assert head == "d5e6f7a8b9c0"
 
 
 # ---------------------------------------------------------------------------

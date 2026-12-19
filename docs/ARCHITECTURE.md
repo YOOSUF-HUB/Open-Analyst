@@ -129,9 +129,10 @@ apps/backend/app/
 - **Synchronous handlers.** The analysis routes are plain `def`, so FastAPI
   runs them in its threadpool.  An analysis does blocking database, file and
   DuckDB work for up to `ANALYSIS_QUERY_TIMEOUT_SECONDS`; on the event loop
-  that would stall every other request, including health checks.  (The Phase 1
-  dataset routes are still `async def` with blocking calls; Phase 3 M3.2
-  converts them together with the shared connection pool.)
+  that would stall every other request, including health checks.  Since Phase 3
+  M3.2 the dataset and readiness handlers are plain `def` too: every handler
+  that uses the database must be, because a blocking wait for a pooled
+  connection on the event loop would stall the whole process.
 - **Short transactions around execution.** A submit commits the `running`
   record, executes with *no* open transaction (the engine receives an
   immutable `DatasetSnapshot`, never a session-bound ORM object), then
@@ -171,20 +172,38 @@ apps/backend/app/
 
 **Technology:** PostgreSQL 16, SQLAlchemy 2.x (ORM), Alembic (migrations)
 
-**Current state:** Two application tables — `datasets` (Phase 1) and
-`analysis_records` (Phase 2, FK → `datasets` with `ON DELETE CASCADE`).
+**Current state:** `datasets` (Phase 1), `analysis_records` (Phase 2, FK →
+`datasets` with `ON DELETE CASCADE`), and the Phase 3 conversation and LLM
+usage tables (M3.2; written only by the M3.3 services below):
+`conversations`, `conversation_turns`, `conversation_messages`,
+`analysis_plans`, `tool_invocations`, `llm_calls`, `llm_usage_daily`, plus
+`analysis_records.origin` and `conversation_id`. Composite foreign keys keep
+each tool invocation, its plan and its analysis record in one conversation and
+dataset; PostgreSQL is authoritative, SQLite only approximates this
+([PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md) §3.9).
 CI runs a dedicated PostgreSQL 16 job (`tests/postgres`) against the Alembic
 migrations; the main suite uses in-memory SQLite.
 
-**Migration approach:** Alembic autogenerate from SQLAlchemy models.
-All schema changes must be tracked as versioned migration files.
+**Conversation persistence (M3.3).** `app/services/conversation` is the only
+code that writes the conversation tables. The services take a session and an
+`OwnerContext`, use short transactions and return plain views. No route calls
+them yet. The rules that keep them correct:
 
-**Future entities (planned, not yet implemented):**
-- Phase 3 (designed in M3.1, built in M3.2): `conversations` (exactly one guest or user
-  owner), `conversation_turns`, `conversation_messages`, `analysis_plans`,
-  `tool_invocations`, `llm_calls`, `llm_usage_daily`, and
-  `analysis_records.origin` + `conversation_id` — see
-  [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
+- **One lock order:** dataset → conversation → turn → analysis records → plan →
+  invocations. Every multi-table transaction starts with `lock_conversation`.
+- **No transaction stays open** during an LLM request or a DuckDB run.
+- **Only a running turn can be written.** A runner whose turn was recovered or
+  cancelled meanwhile gets `TurnNotActiveError`, and its result is discarded.
+- **Assistant analyses** use `records.submit_analysis` with a `provenance`
+  argument. The record and its tool invocation are created together and closed
+  together. Without the argument, manual analyses work exactly as in Phase 2.
+- **Ownership** is checked on every request with one fixed local guest until
+  Phase 7. Runners identify their turn with a `TurnRef` instead.
+
+**Migration approach:** Alembic autogenerate from SQLAlchemy models.
+All schema changes must be tracked as versioned migration files. Review the
+generated file: autogenerate misses CHECK constraints added to existing tables
+and ignores `ddl_if`.
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
@@ -194,30 +213,33 @@ See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
 **Frontend → Backend:** HTTP REST over `VITE_API_BASE_URL` (default: `http://localhost:8000`).
 
-**Backend → Database:** SQLAlchemy (psycopg2), pool_size=5, max_overflow=10.
-Connection string built from `POSTGRES_*` environment variables.
-Known limitation: `get_db()` currently creates a new engine (and pool) per
-request; Phase 3 M3.2 replaces this with one application-level engine (Q10).
+**Backend → Database:** SQLAlchemy (psycopg2). Connection string built from
+`POSTGRES_*` environment variables. `app/database.py` holds one engine, pool
+and session factory per process (Q10): created on first use, so the app starts
+without a database; shared by `get_db()` and the readiness check; disposed in
+the lifespan. The pool allows `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` (5 + 10)
+connections. A request that waits longer than `DB_POOL_TIMEOUT_SECONDS` (5)
+gets `503` with `Retry-After`.
 
 **Inter-service (Docker):** Services communicate via Docker Compose service names
 (e.g., backend connects to `postgres:5432`).
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database designed in M3.1)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database and persistence services in M3.2–M3.3)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
 Database and persistence design:
 [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
-Implemented so far (M2): the provider layer `app/services/llm` (protocol,
+Implemented so far: the provider layer `app/services/llm` (M2: protocol,
 environment credential resolver, Groq through one OpenAI-compatible adapter,
-structured output with one repair, retries and timeouts, typed errors, token
-accounting with an in-process daily budget, `FakeProvider`) and
-`GET /api/v1/assistant/status`. It is disabled by default
-(`LLM_PROVIDER=disabled`) and nothing else calls it yet. Everything else in
-this section (graph, conversations, tools, verification) is not implemented.
+structured output with one repair, retries and timeouts, typed errors,
+`FakeProvider`), `GET /api/v1/assistant/status`, and the persistence services
+with the token budget stored in PostgreSQL (M3.3). The provider is disabled by
+default (`LLM_PROVIDER=disabled`) and nothing calls it yet. Everything else in
+this section (conversation API, graph, tools, verification) is not implemented.
 
 LLMs interpret, plan and explain. Every number comes from the deterministic
 engine (Phase 2, extended in Phase 3 M4) and is checked by code before it is
@@ -265,7 +287,8 @@ Approved key decisions:
   Ownership is still checked; isolated guests and authentication are required
   before public deployment.
 - **Atomic token budget.** Each provider request is reserved in PostgreSQL
-  before it is sent. If its real usage is unknown, the reservation is kept.
+  before it is sent. If its real usage is unknown, the reservation is kept. If
+  the budget cannot be recorded, no request is sent.
 - **Assistant off by default.** With `LLM_PROVIDER=disabled`, Phases 0–2 are
   unaffected and conversations can still be created, read and deleted. Only
   submitting messages or clarification answers returns 503.

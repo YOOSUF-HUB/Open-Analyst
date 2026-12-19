@@ -7,7 +7,7 @@ analytical objectives in natural language, and receive statistics, visualization
 and reports — without writing code.
 
 All numerical calculations are performed by deterministic tools (implemented in
-Phase 2). An LLM-based orchestration layer (Phase 3, the current phase; not implemented yet) will plan and
+Phase 2). An LLM-based orchestration layer (Phase 3, the current phase; in progress) will plan and
 explain analyses without computing values itself.
 
 ---
@@ -58,7 +58,8 @@ analysis history; Analysis tab with tables and charts. No LLM.
 ### v0.4 — Conversational Analysis (Phase 3) — current
 LLM provider layer (Groq for development), LangGraph workflow, clarification
 questions, validated analysis plans run by the deterministic engine, verified
-findings, basic follow-ups. Architecture approved; implementation not started.
+findings, basic follow-ups. In progress: the provider
+layer and database schema are implemented.
 
 ### v0.5 — Reports and Export (Phase 4)
 AI-generated report narratives, export, full session timelines.

@@ -25,6 +25,7 @@ from app.config import Settings
 from app.services.llm.base import LLMMessage
 from app.services.llm.errors import LLMError
 from app.services.llm.factory import assistant_status, create_provider
+from app.services.llm.usage import InMemoryUsageLedger
 
 pytestmark = pytest.mark.llm_live
 
@@ -93,7 +94,8 @@ def test_structured_output_compatibility(
     modes: set[str] = set()
     failures: list[str] = []
     for _ in range(RUNS_PER_SCHEMA):
-        provider = create_provider(configured)
+        # Standalone: no database, so the budget is counted in memory.
+        provider = create_provider(configured, ledger=InMemoryUsageLedger())
         try:
             result = provider.generate_structured(
                 [

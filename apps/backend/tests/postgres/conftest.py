@@ -63,7 +63,7 @@ def pg_engine(pg_url: str) -> Generator[Engine, None, None]:
 def _clean_tables(pg_engine: Engine) -> Generator[None, None, None]:
     yield
     with pg_engine.begin() as conn:
-        conn.execute(text("TRUNCATE analysis_records, datasets CASCADE"))
+        conn.execute(text("TRUNCATE analysis_records, datasets, llm_usage_daily CASCADE"))
 
 
 @pytest.fixture
