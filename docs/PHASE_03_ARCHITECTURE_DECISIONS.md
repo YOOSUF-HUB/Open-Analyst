@@ -8,7 +8,8 @@ each decision means for the implementation milestones.
 are complete and merged into `main`. The M3.1 review (2026-12-19) approved
 revisions to some of them: they are listed in §3.1 and marked "Revised in M3.1"
 where they apply. The database design is in
-[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 (database foundation) is implemented; M3.3 onwards is not.
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 (database
+foundation) and M3.3 (persistence services) are implemented; M3.4 onwards is not.
 §5 lists what is still open.
 
 ---
@@ -672,6 +673,23 @@ drafts. Details are in [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md) §13.
 
 Q1–Q20 otherwise stand. In particular Q1 (no checkpointer) and Q3
 (synchronous turns) are unchanged.
+
+### 3.2 Decisions approved for M3.3
+
+Details are in the M3.1 design, §3.6, §6 and §7.
+
+| # | Decision | Why |
+|---|---|---|
+| M3.3-1 | One lock order, starting with the dataset | Locking the conversation first deadlocked with dataset deletion |
+| M3.3-2 | Recover an interrupted turn before looking for a duplicate request | A retry of the interrupted turn gets its result instead of a conflict |
+| M3.3-3 | An assistant record and its invocation are created together and closed together | No half-linked or half-closed step |
+| M3.3-4 | Finalising, cancelling and recovering close all open work through one routine | Nothing stays `running` after a turn |
+| M3.3-5 | The PostgreSQL budget is the default; no LLM request is sent when it cannot record, even if the budget is unlimited | Unrecorded spending is worse than a failed request |
+| M3.3-6 | Unknown usage is recorded as unknown, in the versioned manifest | An estimate must never look like a measurement |
+| M3.3-7 | A failed closing is repeated only if it certainly changed nothing | Never charge twice, never lose a charge silently |
+| M3.3-8 | `LOCAL_GUEST_ID` is `00000000-0000-4000-8000-000000000001` | Fixed for the private phases; not the nil UUID, which marks the global budget |
+| M3.3-9 | No conversation renaming; the title comes from the first message | Not needed in Phase 3 |
+| M3.3-10 | Stored plan: objective up to 500 characters, 10 steps and 128 KiB; structure only | Dataset checks belong to the M4 validator and run again before each step |
 
 ---
 

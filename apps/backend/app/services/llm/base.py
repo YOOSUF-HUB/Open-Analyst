@@ -9,9 +9,9 @@ generation path.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Generic, Literal, Protocol, TypeVar
+from typing import Generic, Literal, Protocol, Self, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -50,6 +50,39 @@ class LLMUsage(BaseModel):
         )
 
 
+class CallAccounting(BaseModel):
+    """What one ``generate_structured`` call used, successful or not.
+
+    Token counts are only what the provider reported.  Requests whose usage is
+    not known are counted separately and never estimated.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Generation attempts: the first try, and the single repair.
+    attempts: int = Field(ge=0)
+    # HTTP requests sent, or possibly sent.  Excludes those that certainly were not.
+    requests: int = Field(ge=0)
+    reported_requests: int = Field(ge=0)
+    unknown_requests: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    # Reserved tokens of the unknown requests, which keep counting in the budget.
+    retained_tokens: int = Field(ge=0)
+    structured_mode: StructuredMode | None = None
+    latency_ms: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        if self.reported_requests + self.unknown_requests != self.requests:
+            raise ValueError("Every request has either reported or unknown usage.")
+        if not self.reported_requests and (self.input_tokens or self.output_tokens):
+            raise ValueError("Tokens need a request that reported them.")
+        if bool(self.retained_tokens) != bool(self.unknown_requests):
+            raise ValueError("Exactly the unknown requests retain tokens.")
+        return self
+
+
 class StructuredResult(BaseModel, Generic[T]):
     value: T
     usage: LLMUsage
@@ -58,8 +91,9 @@ class StructuredResult(BaseModel, Generic[T]):
     latency_ms: int = Field(ge=0)
     # Generation attempts: 1, or 2 when the single repair attempt was used.
     attempts: int = Field(ge=1)
-    # HTTP requests sent, including transient-error retries.
+    # HTTP requests tried, including transient-error retries.
     requests: int = Field(ge=1)
+    accounting: CallAccounting | None = None
 
 
 class LLMProvider(Protocol):

@@ -30,7 +30,7 @@ class CredentialResolver(Protocol):
     def resolve(self, provider: str, owner: object | None = None) -> ProviderCredentials:
         """Return credentials for ``provider``.
 
-        ``owner`` will be the M3 ``OwnerContext``; the environment resolver
+        ``owner`` is the ``OwnerContext``; the environment resolver
         ignores it, a Phase 7 BYOK resolver will use it.
         """
         ...

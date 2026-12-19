@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.database import dispose_engine
 from app.exceptions import pool_timeout_handler, unhandled_exception_handler
 from app.logging_config import configure_logging
-from app.services.llm.factory import close_shared_http_client
+from app.services.llm.factory import close_shared_http_client, settle_pending_usage
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -25,6 +25,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         try:
+            settle_pending_usage()  # needs the database; never raises
             close_shared_http_client()
         finally:
             dispose_engine()

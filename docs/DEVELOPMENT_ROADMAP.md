@@ -79,8 +79,8 @@ comes from the deterministic engine and is verified by code.
 
 **Status:** M1 (architecture and technical decisions) and M2 (LLM provider
 layer, verified against Groq `openai/gpt-oss-120b`) are complete and merged.
-M3.1 (database design) is approved and M3.2 (database foundation) is
-implemented. M3.3–M7 not started.
+M3.1 (database design) is approved; M3.2 (database foundation) and M3.3
+(persistence services) are implemented. M3.4–M7 not started.
 
 **Milestones:**
 

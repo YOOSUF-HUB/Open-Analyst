@@ -98,6 +98,16 @@ class Settings(BaseSettings):
     # Shared daily token budget across all callers; 0 = unlimited.
     llm_daily_token_budget: int = Field(default=0, ge=0)
 
+    # Conversations (Phase 3, M3.3).  Sizes can only be tightened: the upper
+    # bounds are the design's maximums (M3.1 design §4.5).
+    conversation_max_message_chars: int = Field(default=4_000, ge=1, le=10_000)
+    conversation_max_assistant_message_chars: int = Field(default=12_000, ge=500, le=20_000)
+    # Message payload and conversation state, as compact UTF-8 JSON.
+    conversation_max_payload_bytes: int = Field(default=131_072, ge=1_024, le=131_072)
+    # A turn's lease is its deadline plus the grace period.
+    conversation_turn_timeout_seconds: int = Field(default=120, ge=10)
+    conversation_turn_lease_grace_seconds: int = Field(default=30, ge=1)
+
     @computed_field
     @property
     def max_upload_size_bytes(self) -> int:

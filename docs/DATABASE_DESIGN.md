@@ -147,9 +147,20 @@ records or datasets are deleted.
 Models: `app/models/conversation.py` and `app/models/llm_usage.py`. The full
 specification is [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md); the
 reasoning is in
-[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). No
-code writes to these tables yet: the services arrive in M3.3 and the API in
-M3.4.
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). The
+services (M3.3) needed no schema change. The API arrives in M3.4.
+
+**Who writes what:**
+
+| Tables | Written by |
+|---|---|
+| `conversations`, `conversation_turns`, `conversation_messages`, `analysis_plans`, `tool_invocations`, `llm_calls` | `app/services/conversation` only |
+| `analysis_records` | `app/services/analysis/records.py`; for assistant analyses together with `app/services/conversation/plans.py` |
+| `llm_usage_daily` | `app/services/llm/ledger.py` only |
+
+**Lock order** for every transaction that changes more than one of the
+conversation tables: dataset → conversation → turn → analysis records → plan →
+invocations. Lock modes and reasons are in the M3.1 design §6.5.
 
 **Migration:** `d5e6f7a8b9c0_add_conversation_tables.py`
 

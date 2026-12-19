@@ -15,8 +15,11 @@
 >   **authoritative** schema and persistence design; §7 here is the summary.
 > - **M3.2** (database foundation) is implemented: shared engine and pool,
 >   `def` handlers, the §7.2 tables and their migration.
-> - **Not implemented yet (M3.3–M7):** conversation services and API, dataset
->   context, tools, findings verification, LangGraph and the Assistant tab.
+> - **M3.3** (persistence services) is implemented: conversations, turns, plans,
+>   provenance, the LLM call audit and the stored token budget. Nothing calls
+>   the conversation services yet.
+> - **Not implemented yet (M3.4–M7):** conversation API, dataset context, tools,
+>   findings verification, LangGraph and the Assistant tab.
 > - Open items are in the decisions file §5. None affects the M3 schema.
 >
 > This file replaces the earlier "Phase 3 — Analytical Engine" draft, which
@@ -181,7 +184,8 @@ apps/backend/app/
     │   ├── openai_compatible.py        # one adapter on the openai SDK (Groq now; OpenAI/Ollama later)
     │   ├── structured.py               # schema → response_format; parse, validate, one repair
     │   ├── resilience.py               # timeout, retry/backoff, Retry-After
-    │   ├── usage.py                    # token accounting, daily budget
+    │   ├── usage.py                    # token accounting, daily budget, in-memory ledger
+    │   ├── ledger.py                   # M3.3: PostgresUsageLedger (llm_usage_daily)
     │   ├── factory.py                  # Settings → provider (disabled | groq)
     │   └── fake.py                     # scripted provider for tests (no network)
     ├── analysis/                       # Phase 2, extended in M4 (filters, time_bucket, match_values)
@@ -195,9 +199,16 @@ apps/backend/app/
     │   ├── state.py                    # TurnState (M5)
     │   ├── nodes/…                     # one module per node (M5)
     │   └── graph.py                    # build_graph(deps) → compiled StateGraph (M5)
-    └── conversation/                   # M3 (store) + M5 (turns)
-        ├── store.py                    # repository: conversations, turns, messages, plans, audits
-        └── turns.py                    # run_turn(): lease, idempotency, cancel, recovery, graph, persist
+    └── conversation/                   # M3.3 (persistence) + M5 (turn runner)
+        ├── locking.py                  # transactions and the one lock order
+        ├── content.py                  # size and shape checks; turn input and fingerprint
+        ├── store.py                    # conversations: create, list, get, delete
+        ├── messages.py                 # append and list messages
+        ├── turns.py                    # accept, progress, cancel, finalise, recover (no runner)
+        ├── plans.py                    # plans, steps and their analysis records
+        ├── llm_audit.py                # llm_calls rows and the context manifest
+        ├── views.py, errors.py         # return values and typed errors
+        └── …                           # M5: run_turn(), which calls the graph
 ```
 
 ---
@@ -248,7 +259,7 @@ class CredentialResolver(Protocol):
 | Timeouts | Connect 5 s; read `min(LLM_REQUEST_TIMEOUT_SECONDS, remaining turn time)`. SDK built-in retries off (`max_retries=0`); this layer's retry policy applies |
 | Retries | Only on timeout, connection error, 429, 500, 502, 503 and 504. Exponential backoff with jitter, honouring `Retry-After` up to 10 s, at most `LLM_MAX_RETRIES`, never beyond the turn deadline. No retry on 400/401/403/404 or context-length errors |
 | Errors | `LLMConfigurationError`, `LLMAuthenticationError`, `LLMRateLimitError(retry_after)`, `LLMTimeoutError`, `LLMUnavailableError`, `LLMContextLengthError`, `LLMOutputValidationError`, `LLMRefusalError`. All carry user-safe messages; provider exception text is never logged (it may echo prompt content) |
-| Usage | Each call returns token usage (estimated when missing). Each HTTP request is reserved in `llm_usage_daily` first, then settled, released or retained (§7.2); `llm_calls` is the audit record |
+| Usage | Each HTTP request is reserved in `llm_usage_daily` first, then settled, released or retained (§7.2). If it cannot be reserved, nothing is sent. Successful and failed calls report the usage the provider gave; missing usage is marked unknown, never estimated. `llm_calls` is the audit record |
 | Testing (Q12) | `FakeProvider` returns scripted Pydantic objects or raises scripted errors, injected through dependency overrides. CI never touches the network |
 | Future providers | `openai` (`OPENAI_API_KEY`, `OPENAI_MODEL`) and `ollama` (`OLLAMA_BASE_URL`, `OLLAMA_MODEL`) use the same adapter. The factory rejects them with `LLMConfigurationError` until each has passed the compatibility check (Ollama: Phase 6) |
 

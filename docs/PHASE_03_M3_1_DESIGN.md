@@ -3,8 +3,9 @@
 > **Status: approved; D6 corrected and verified on 2026-12-19.** D1–D13 are
 > decided (§13). The correction closes a provenance gap in `tool_invocations`
 > (§3.9). **M3.2 is implemented** (§12): engine, handlers, models and migration
-> `d5e6f7a8b9c0`. Services (M3.3) and API (M3.4) have not started. §1 describes
-> the code as it was before M3.2.
+> `d5e6f7a8b9c0`. **M3.3 is implemented** (§14): the persistence services and the
+> stored budget, with no migration. §3.6, §6 and §7 describe them as built. The
+> API (M3.4) has not started. §1 describes the code as it was before M3.2.
 
 Builds on [phases/PHASE_03.md](phases/PHASE_03.md) §7 and
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md)
@@ -233,7 +234,7 @@ Metadata only; **no prompt or response content**.
 | provider, model | varchar(30), varchar(100) | no | |
 | prompt_version | varchar(20) | no | |
 | structured_mode | varchar(20) | yes | |
-| context_manifest | jsonb | yes | References and reason codes, never values |
+| context_manifest | jsonb | yes | Versioned structure, below: references, reason codes and usage counts, never values |
 | input_tokens, output_tokens | integer | no | ≥ 0 |
 | usage_estimated | boolean | no | |
 | latency_ms | integer | yes | |
@@ -243,6 +244,31 @@ Metadata only; **no prompt or response content**.
 | created_at | timestamptz | no | |
 
 - **Check:** status; tokens ≥ 0. **Index:** `(turn_id)`.
+
+**`context_manifest`, version 1** (M3.3). Two separate sections, validated
+before they are stored:
+
+```json
+{
+  "version": 1,
+  "context": {"items": [{"kind": "column", "ref": "c0", "reason": "in_profile"}]},
+  "usage": {"reported_requests": 1, "unknown_requests": 1, "retained_tokens": 2700}
+}
+```
+
+- `context` says what was sent to the model. It is filled in from M4 on. `kind`
+  and `reason` are short codes and `ref` is an internal reference such as `c0`.
+  Their patterns allow no spaces, so free text is refused. The code that builds
+  the context must still never use a column name or value as a reference.
+- `usage` says how many requests reported their usage, how many did not, and how
+  many tokens were retained in the budget for those that did not.
+- **Unknown usage is not estimated usage.** `input_tokens` and `output_tokens`
+  hold only what the provider reported, so they are a lower bound when
+  `unknown_requests` is above zero. `usage_estimated` stays `false`; it is
+  reserved for a real estimate, which nothing stores today.
+- `llm_usage_daily` is authoritative. Never correct the budget from this table.
+
+A different structure gets a new `version`; stored rows are not rewritten.
 
 ### 3.7 `llm_usage_daily`
 
@@ -438,7 +464,7 @@ a very long header cannot inflate the payload.
 |---|---|---|
 | Request schema and route | Rejects oversized user input with 422 before a turn exists. Schemas hold the maximum; settings can only tighten it, as for analysis limits | M5 |
 | Clarification and findings builders | Select and shorten values as in the table | M4, M5 |
-| `conversation/store.py` | The only write path for messages and state. Checks the final sizes and refuses; it never shortens silently | M3.3 |
+| `services/conversation` | The only write path for messages and state. Checks the final sizes and refuses; it never shortens silently | M3.3 |
 | Database CHECKs | Fixed ceilings of 20,000 characters and 256 KiB, as a last guard. The payload ceiling is higher because PostgreSQL formats JSON with extra spaces | M3.2 |
 
 If the store refuses a message, that is a bug in a builder: the turn ends
@@ -479,21 +505,16 @@ stateDiagram-v2
 - **Conversation status** changes in the same transaction as the turn:
   `processing` while a turn is active, then `awaiting_clarification` or `idle`.
 
-**Cancellation.** The cancel endpoint runs one conditional update, which keeps
-the first timestamp:
+**Cancellation.** Cancelling locks the turn in the usual order (§6.5) and sets
+`cancel_requested_at`, keeping the first timestamp.
 
-```sql
-UPDATE conversation_turns
-SET cancel_requested_at = COALESCE(cancel_requested_at, now())
-WHERE id = :turn AND status = 'running';
-```
-
-- A `pending` turn becomes `cancelled` at once. A finished turn is unchanged,
-  and its final status is returned.
+- A `pending` turn, or a running one whose lease has expired, becomes
+  `cancelled` at once. A finished turn is unchanged, and its final status is
+  returned.
 - The runner checks the flag at the Q20 checkpoints **and again when
   finalising**, under the row lock. If it is set, the turn ends `cancelled`,
-  even if it was about to complete or fail, and any answer is discarded. An accepted cancel therefore always ends as
-  `cancelled`, never as a late answer.
+  even if it was about to complete or fail, and any answer is discarded. An
+  accepted cancel therefore always ends as `cancelled`, never as a late answer.
 
 ### 5.1 Synchronous execution and the turn deadline
 
@@ -558,11 +579,15 @@ Before the transaction: check ownership, then look for a replay of the same
 busy. For a new message, check that the provider is available (503 if not;
 nothing is stored) and take a process slot. Then, in one short transaction:
 
-1. Lock the conversation row (`FOR NO KEY UPDATE`).
-2. Look for the same `client_message_id` again.
-3. Recover an expired active turn, if there is one.
+1. Lock the dataset, then the conversation (§6.5).
+2. Recover an expired active turn, if there is one.
+3. Look for the same `client_message_id` again.
 4. If another turn is active, return 409 with its `turn_id`.
 5. Insert the turn and user message, claim the turn, and commit.
+
+Recovery comes **before** the lookup, because the request may be a retry of the
+interrupted turn itself. It then gets that turn's stored `interrupted` result
+instead of a 409 for a turn that no longer runs.
 
 | Duplicate case | Response |
 |---|---|
@@ -579,9 +604,12 @@ guard. Tested: 20 simultaneous starts created one turn.
 
 ```sql
 UPDATE conversation_turns
-SET status = 'running', started_at = now(), lease_expires_at = :lease
-WHERE id = :turn AND status = 'pending' AND lease_expires_at > now();
+SET status = 'running', started_at = :now, lease_expires_at = :lease
+WHERE id = :turn AND status = 'pending' AND lease_expires_at > :now;
 ```
+
+`:now` is the database's `clock_timestamp()`, read after the locks are taken
+(§6.3).
 
 One affected row means the claim succeeded. Tested: 20 simultaneous claims had
 one winner.
@@ -591,7 +619,8 @@ one winner.
 - Lease = claim time + `CONVERSATION_TURN_TIMEOUT_SECONDS` (120) +
   `CONVERSATION_TURN_LEASE_GRACE_SECONDS` (30).
 - Times come from the **database clock**, so instances with different clocks
-  agree.
+  agree. They use `clock_timestamp()`, not `now()`: `now()` is when the
+  transaction started, which can be long ago after waiting for a lock.
 - There is no heartbeat. The runner stops itself at the deadline, so a fixed
   lease is enough.
 - No lease token is needed, because a turn is claimed at most once. The
@@ -608,7 +637,7 @@ time.
 Recovery runs when a request touches a conversation whose active turn has an
 expired lease. In one transaction it:
 
-1. Locks the conversation, then the turn, and checks the lease again.
+1. Locks the dataset, the conversation and the turn, and checks the lease again.
 2. Sets the turn to `cancelled` if a cancel was requested, otherwise `failed`
    with `interrupted`.
 3. Closes its open invocations and plan.
@@ -617,24 +646,49 @@ expired lease. In one transaction it:
    untouched.
 5. Adds a notice message and recomputes the conversation status.
 
+Finalising, cancelling and recovering all end a turn through **one** routine, so
+every ending closes the open records, invocations and plan. The final plan
+status follows from its steps: all completed → `completed`, some →
+`partially_completed`, none → `cancelled` for a cancelled turn, otherwise
+`failed`.
+
 The list endpoint does not write. It shows an expired turn as no longer
 processing.
 
 Two small changes to `records.py` support this:
 
 - an optional provenance argument creates the assistant record and links its
-  invocation in **one** transaction;
-- the final status update locks the record first, so a late runner cannot
-  overwrite a record that recovery has just failed.
+  invocation in **one** transaction, and closes both in **one** transaction;
+- both transactions take the conversation locks and check that the turn is still
+  running, so a late runner cannot overwrite a record that recovery has just
+  failed. Its result is discarded.
 
 Without the argument, results, statuses and errors are exactly as in Phase 2.
 
 ### 6.5 Transaction rules
 
 1. No transaction stays open during an LLM call, a DuckDB run or a wait.
-2. Any transaction that changes more than one conversation table locks the
-   **conversation row first**, with `FOR NO KEY UPDATE`. Single-row updates
-   such as cancel are exempt.
+2. Any transaction that changes more than one conversation table takes its locks
+   in this order (`conversation/locking.py`) and may skip levels, but never go
+   back up:
+
+   | Level | Row | Lock |
+   |---|---|---|
+   | 1 | Dataset | `FOR KEY SHARE` |
+   | 2 | Conversation | `FOR NO KEY UPDATE` |
+   | 3 | Turn | `FOR NO KEY UPDATE` |
+   | 4 | Analysis records, by id | `FOR NO KEY UPDATE` |
+   | 5 | Plan | `FOR NO KEY UPDATE` |
+   | 6 | Tool invocations, by step | `FOR NO KEY UPDATE` |
+
+   - The **dataset comes first** because deleting a dataset locks it exclusively
+     and then cascades into the conversation tables. Its cascade therefore never
+     meets a conversation transaction half way. Conversations on the same
+     dataset do not block each other. Tested with 1,350 mixed operations: 240
+     deadlocks with conversation-first locking, none with dataset-first.
+   - Deleting an **assistant** analysis record uses the same order, because its
+     cascade changes the invocation. Manual analyses need none of these locks.
+   - Exempt: single-row writes (turn progress and the `llm_calls` audit).
 3. Do not use plain `FOR UPDATE` on the conversation. It conflicts with
    foreign-key checks. Tested: plain `FOR UPDATE` deadlocked against a runner
    inserting a child row; `FOR NO KEY UPDATE` did not.
@@ -686,9 +740,21 @@ Each reservation is closed **once**, by one of three updates:
 - **Telling the cases apart:** tested against the OpenAI SDK, which keeps the
   original error as the cause. `ConnectTimeout`, `PoolTimeout` and
   `ConnectError` mean not sent. Any other cause is treated as sent.
-- **Crash, or a failed closing update:** the amount stays in
-  `reserved_tokens` and still counts until the UTC day ends. A closing update
-  is never repeated if its result is unclear.
+- **The budget cannot be reached when reserving:** nothing is sent, also with an
+  unlimited budget. The call fails with `budget_unavailable`. There is no
+  fallback to counting in memory.
+- **A closing update fails:** the LLM's answer is kept, and the amount stays in
+  `reserved_tokens` and keeps counting. The process tries the same closing again
+  before its next reservation and at shutdown.
+- **The connection is lost during COMMIT,** so the result is unclear: the
+  transaction id, read before committing, is looked up with `pg_xact_status`.
+  The closing is repeated only if that says `aborted`. If it cannot be
+  determined, the closing is never repeated.
+- **Crash:** the open reservations of that day cannot be told apart from those
+  of other processes, so they keep counting until the UTC day ends.
+- **Past days:** the first reservation of each day in a process moves what is
+  still reserved on days at least two days old to `retained_tokens`. Two days,
+  so that a request made just before midnight is never affected.
 
 ### 7.3 What `calls` and `http_requests` count
 
@@ -732,8 +798,7 @@ matched the expected totals exactly and the limit held.
   runs until midnight UTC. If only requests in flight are in the way, it is
   short.
 - **Limit 0** means unlimited. Usage is still recorded.
-- **A limit below one reservation** refuses every call. `.env.example` should
-  say so when the ledger is added.
+- **A limit below one reservation** refuses every call. `.env.example` says so.
 
 ### 7.6 Attribution and independence
 
@@ -748,13 +813,18 @@ change it (tested). `llm_calls` is written in a **separate** transaction after
 the budget is closed, once per logical call, so a failed audit insert cannot
 undo usage.
 
-### 7.7 Code impact (M3.3)
+### 7.7 Code (M3.3)
 
-`DailyTokenBudget.check()` / `record()` become `reserve()` / `settle()` /
-`release()` / `retain()`. A PostgreSQL ledger is added, and the in-memory one
-keeps the same behaviour for tests. Failed calls must also report their
-attempts, requests and usage for `llm_calls`; today only successes do. The
-`generate_structured` signature does not change.
+`DailyTokenBudget.check()` / `record()` became `reserve()` / `settle()` /
+`release()` / `retain()`. `PostgresUsageLedger` (`services/llm/ledger.py`) is the
+default. `InMemoryUsageLedger` has the same behaviour and must be passed in
+explicitly, as tests do. Successful and failed calls both report their attempts,
+requests and usage (`CallAccounting`), and every LLM error has a stable `code`
+for `llm_calls`. The `generate_structured` signature did not change.
+
+One M2 behaviour changed: a 200 response whose body is not valid now raises
+`LLMUnavailableError` at once. It used to escape as an untyped error. It is not
+retried, because the request was probably charged.
 
 ---
 
@@ -913,7 +983,7 @@ M1 defines M3 as one milestone. Proposed split:
 | Step | Contents |
 |---|---|
 | **M3.2 Database foundation** | Engine and pool with settings; dataset and readiness handlers to `def`; models; the migration; schema, cascade and pool tests |
-| M3.3 Persistence services | `ownership.py`; `conversation/store.py`; turn operations (accept, claim, cancel, finalise, recover); provenance in `submit_analysis`; PostgreSQL budget ledger; concurrency tests |
+| **M3.3 Persistence services** (§14) | `ownership.py`; `services/conversation`; turn operations (accept, claim, cancel, finalise, recover); provenance in `submit_analysis`; PostgreSQL budget ledger; concurrency tests |
 | M3.4 Conversation API | Create, list, get, delete and message list, all working with the provider disabled; new fields in analysis responses and frontend types; documentation sync |
 
 The turn runner and the message, answer and cancel endpoints stay in M5.
@@ -995,3 +1065,37 @@ These carry out the decisions above:
 | Turn limits and evaluation thresholds (U5) | M5, M6 |
 | Whether Groq charges for error responses | M7 |
 | Request limits of the Phase 7 host (U4) | Phase 7 |
+
+---
+
+## 14. M3.3 implementation notes
+
+| Module (`app/services/`) | Contents |
+|---|---|
+| `ownership.py` | `OwnerContext`, `resolve_owner`, dataset and conversation access checks |
+| `conversation/locking.py` | `transaction`, the lock order, `TurnRef`, the database clock |
+| `conversation/content.py` | Size and shape checks, turn input and its fingerprint |
+| `conversation/store.py` · `messages.py` | Conversations and messages |
+| `conversation/turns.py` | `find_replay`, `accept_turn`, progress, cancel, `finalise_turn`, recovery |
+| `conversation/plans.py` | Plans, steps, provenance and closing open work |
+| `conversation/llm_audit.py` | `llm_calls` and the context manifest |
+| `llm/ledger.py` · `llm/usage.py` | The stored budget; budget rules and the in-memory ledger |
+
+- **A cancelled turn always gets the cancel notice,** whatever result its runner
+  reports. The runner cannot report "cancelled" itself.
+- **Output that cannot be stored** (too large, or with characters PostgreSQL
+  rejects) does not leave the turn running. It ends as `failed` with
+  `output_too_large` or `output_invalid` and a short message.
+- **Plans are checked for structure only.** Whether columns and types fit the
+  dataset is checked by the M4 validator, and again by `submit_analysis` before
+  each step.
+
+**Left for later milestones:**
+
+- M3.4 and M5 call `find_replay` before checking the provider.
+- M5 must check, under the conversation lock, that a clarification is still
+  pending before it accepts answers to it.
+- The limits of §4.5 for candidate values and cited cells come with the code
+  that builds those payloads (M4 and M5).
+- Until Phase 7, the existing analysis endpoints show assistant records without
+  an ownership check.

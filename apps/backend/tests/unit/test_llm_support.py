@@ -146,15 +146,16 @@ def test_budget_unlimited_and_per_day() -> None:
     ledger = InMemoryUsageLedger()
     now = [datetime(2026, 3, 1, 23, 0, tzinfo=UTC)]
     budget = DailyTokenBudget(100, ledger, now=lambda: now[0])
-    budget.record(LLMUsage(prompt_tokens=80, completion_tokens=20))
+    first = budget.reserve(100, first_request=True)
+    budget.settle(first, LLMUsage(prompt_tokens=80, completion_tokens=20))
     with pytest.raises(LLMBudgetExceededError) as info:
-        budget.check()
+        budget.reserve(1, first_request=True)
     assert info.value.retry_after == 3600.0
     now[0] = datetime(2026, 3, 2, 0, 0, 1, tzinfo=UTC)
-    budget.check()  # new UTC day
+    budget.reserve(1, first_request=True)  # new UTC day
     assert ledger.tokens_used(date(2026, 3, 1)) == 100
 
-    DailyTokenBudget(0, ledger).check()  # 0 = unlimited
+    DailyTokenBudget(0, ledger).reserve(10**9, first_request=True)  # 0 = unlimited
 
 
 # -- credentials and factory --------------------------------------------------

@@ -25,6 +25,14 @@ Every handled path ends in ``completed`` or ``failed``.  Only a process crash,
 or the database failing while recording the failure, can leave a record
 ``running``; that case is logged with the record id (startup reconciliation
 is deliberately deferred).
+
+Assistant analyses (Phase 3, M3.3)
+----------------------------------
+With ``provenance`` the same steps run for one step of a conversation's plan.
+The record and its tool invocation are then created together and closed
+together, under the conversation locks (``conversation/locking.py``), and
+nothing is written once the turn has ended.  A record left ``running`` is
+closed when its turn is finalised or recovered.
 """
 
 from __future__ import annotations
@@ -56,6 +64,14 @@ from app.services.analysis.engine import (
     validate_analysis_request,
 )
 from app.services.analysis.exceptions import AnalysisEngineError, QueryBuilderError
+from app.services.conversation.errors import ConversationNotFoundError, TurnNotActiveError
+from app.services.conversation.locking import lock_conversation, lock_running_turn, transaction
+from app.services.conversation.plans import (
+    AnalysisProvenance,
+    begin_step,
+    finish_step,
+    step_error_code,
+)
 from app.services.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -191,6 +207,8 @@ class _Outcome:
     status: str
     result: AnalysisResult | None = None
     error_message: str | None = None
+    # Stored on the tool invocation only.
+    error_code: str = "execution_failed"
 
 
 def submit_analysis(
@@ -200,8 +218,14 @@ def submit_analysis(
     *,
     storage: StorageBackend,
     settings: Settings,
+    provenance: AnalysisProvenance | None = None,
 ) -> AnalysisRecordResponse:
-    """Validate, record, execute and persist one analysis (see module docstring)."""
+    """Validate, record, execute and persist one analysis (see module docstring).
+
+    With ``provenance``, also raises the conversation errors of ``begin_step``
+    (nothing was started) and ``TurnNotActiveError`` if the turn ended while the
+    analysis was running (its result is discarded).
+    """
     # --- TX-A: read + validate (no record yet) ---------------------------
     dataset = db.get(Dataset, dataset_id)
     if dataset is None:
@@ -211,7 +235,7 @@ def submit_analysis(
     snapshot = DatasetSnapshot.from_model(dataset)
 
     with get_analysis_slots(settings).acquire():  # AnalysisCapacityError → no record
-        record_id = _create_running_record(db, snapshot.id, request)
+        record_id = _create_running_record(db, snapshot.id, request, provenance)
 
         # --- Execution: no DB transaction open ----------------------------
         try:
@@ -220,21 +244,38 @@ def submit_analysis(
             logger.info(
                 "Analysis %s failed: %s", record_id, type(exc).__name__
             )  # message may name columns; class is enough for logs
-            _finish_failed(db, record_id, str(exc))
+            _finish_failed(db, record_id, str(exc), step_error_code(exc), provenance)
             raise AnalysisFailedError(record_id, exc) from exc
         except Exception as exc:
             logger.exception("Analysis %s failed unexpectedly", record_id)
-            _finish_failed(db, record_id, GENERIC_FAILURE_MESSAGE)
+            _finish_failed(db, record_id, GENERIC_FAILURE_MESSAGE, step_error_code(exc), provenance)
             raise AnalysisFailedError(record_id, exc) from exc
 
         # --- TX-B: persist the result ------------------------------------
-        return _finish_completed(db, record_id, result)
+        return _finish_completed(db, record_id, result, provenance)
 
 
 def _create_running_record(
-    db: Session, dataset_id: uuid.UUID, request: AnalysisRequestModel
+    db: Session,
+    dataset_id: uuid.UUID,
+    request: AnalysisRequestModel,
+    provenance: AnalysisProvenance | None,
 ) -> uuid.UUID:
     record_id = uuid.uuid4()
+    if provenance is not None:
+        try:
+            begin_step(
+                db,
+                provenance,
+                record_id=record_id,
+                dataset_id=dataset_id,
+                arguments=request.model_dump(mode="json"),
+                created_at=datetime.now(UTC),
+            )
+        except SQLAlchemyError as exc:
+            logger.exception("Could not create analysis record for dataset %s", dataset_id)
+            raise AnalysisPersistenceError("The analysis could not be started.") from exc
+        return record_id
     db.add(
         AnalysisRecord(
             id=record_id,
@@ -263,24 +304,36 @@ def _create_running_record(
 
 
 def _finish_completed(
-    db: Session, record_id: uuid.UUID, result: AnalysisResult
+    db: Session,
+    record_id: uuid.UUID,
+    result: AnalysisResult,
+    provenance: AnalysisProvenance | None,
 ) -> AnalysisRecordResponse:
     try:
-        return _apply_outcome(db, record_id, _Outcome(AnalysisStatus.COMPLETED, result=result))
-    except AnalysisRecordGoneError:
+        return _apply_outcome(
+            db, record_id, _Outcome(AnalysisStatus.COMPLETED, result=result), provenance
+        )
+    except (AnalysisRecordGoneError, TurnNotActiveError):
         raise
     except Exception as exc:
         logger.exception("Could not persist result of analysis %s", record_id)
-        _finish_failed(db, record_id, PERSISTENCE_FAILURE_MESSAGE)
+        _finish_failed(db, record_id, PERSISTENCE_FAILURE_MESSAGE, "persistence_failed", provenance)
         raise AnalysisFailedError(
             record_id, AnalysisPersistenceError(PERSISTENCE_FAILURE_MESSAGE)
         ) from exc
 
 
-def _finish_failed(db: Session, record_id: uuid.UUID, message: str) -> None:
+def _finish_failed(
+    db: Session,
+    record_id: uuid.UUID,
+    message: str,
+    error_code: str,
+    provenance: AnalysisProvenance | None,
+) -> None:
+    outcome = _Outcome(AnalysisStatus.FAILED, error_message=message, error_code=error_code)
     try:
-        _apply_outcome(db, record_id, _Outcome(AnalysisStatus.FAILED, error_message=message))
-    except AnalysisRecordGoneError:
+        _apply_outcome(db, record_id, outcome, provenance)
+    except (AnalysisRecordGoneError, TurnNotActiveError):
         raise
     except Exception:
         # Nothing more can be done in-process; the record may remain
@@ -288,24 +341,22 @@ def _finish_failed(db: Session, record_id: uuid.UUID, message: str) -> None:
         logger.exception("Could not mark analysis %s as failed; it may remain running", record_id)
 
 
-def _apply_outcome(db: Session, record_id: uuid.UUID, outcome: _Outcome) -> AnalysisRecordResponse:
+def _apply_outcome(
+    db: Session,
+    record_id: uuid.UUID,
+    outcome: _Outcome,
+    provenance: AnalysisProvenance | None,
+) -> AnalysisRecordResponse:
     """One short transaction: reload, transition, store, commit."""
+    if provenance is not None:
+        return _apply_step_outcome(db, record_id, outcome, provenance)
     db.rollback()  # discard any failed/half-done state from an earlier attempt
     try:
         record = db.get(AnalysisRecord, record_id)
         if record is None:
             db.rollback()
             raise AnalysisRecordGoneError(record_id)
-        transition(record, outcome.status)
-        if outcome.status == AnalysisStatus.COMPLETED:
-            if outcome.result is None:
-                raise InvalidStatusTransitionError("A completed analysis requires a result.")
-            record.result = outcome.result.model_dump(mode="json")
-            record.error_message = None
-            record.completed_at = datetime.now(UTC)
-        else:
-            record.result = None
-            record.error_message = outcome.error_message
+        _store_outcome(record, outcome)
         db.commit()
         db.refresh(record)
         response = to_response(record)
@@ -314,6 +365,52 @@ def _apply_outcome(db: Session, record_id: uuid.UUID, outcome: _Outcome) -> Anal
     except Exception:
         db.rollback()
         raise
+
+
+def _store_outcome(record: AnalysisRecord, outcome: _Outcome) -> None:
+    transition(record, outcome.status)
+    if outcome.status == AnalysisStatus.COMPLETED:
+        if outcome.result is None:
+            raise InvalidStatusTransitionError("A completed analysis requires a result.")
+        record.result = outcome.result.model_dump(mode="json")
+        record.error_message = None
+        record.completed_at = datetime.now(UTC)
+    else:
+        record.result = None
+        record.error_message = outcome.error_message
+
+
+def _apply_step_outcome(
+    db: Session, record_id: uuid.UUID, outcome: _Outcome, provenance: AnalysisProvenance
+) -> AnalysisRecordResponse:
+    """As ``_apply_outcome``, closing the record and its invocation together."""
+    db.rollback()
+    try:
+        with transaction(db):
+            _, turn = lock_running_turn(db, provenance.turn)
+            record = _lock_record(db, record_id)
+            if record is None:
+                error = ("record_deleted", "The analysis was deleted before it completed.")
+                finish_step(db, provenance, turn, error=error)
+            else:
+                _store_outcome(record, outcome)
+                db.flush()
+                failed = outcome.status == AnalysisStatus.FAILED
+                error = (outcome.error_code, outcome.error_message or "") if failed else None
+                finish_step(db, provenance, turn, error=error)
+                return to_response(record)
+    except ConversationNotFoundError as exc:
+        raise AnalysisRecordGoneError(record_id) from exc
+    raise AnalysisRecordGoneError(record_id)
+
+
+def _lock_record(db: Session, record_id: uuid.UUID) -> AnalysisRecord | None:
+    return db.scalar(
+        select(AnalysisRecord)
+        .where(AnalysisRecord.id == record_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -372,12 +469,30 @@ def delete_analysis(db: Session, record_id: uuid.UUID) -> None:
     record = db.get(AnalysisRecord, record_id)
     if record is None:
         raise AnalysisNotFoundError(record_id)
+    if record.conversation_id is not None:
+        _delete_assistant_analysis(db, record_id, record.conversation_id)
+        return
     db.delete(record)
     try:
         db.commit()
     except SQLAlchemyError:
         db.rollback()
         raise
+
+
+def _delete_assistant_analysis(
+    db: Session, record_id: uuid.UUID, conversation_id: uuid.UUID
+) -> None:
+    """The cascade also clears the invocation's link, so use the lock order."""
+    try:
+        with transaction(db):
+            lock_conversation(db, conversation_id)
+            record = _lock_record(db, record_id)
+            if record is None:
+                raise AnalysisNotFoundError(record_id)
+            db.delete(record)
+    except ConversationNotFoundError as exc:
+        raise AnalysisNotFoundError(record_id) from exc
 
 
 def to_response(record: AnalysisRecord) -> AnalysisRecordResponse:

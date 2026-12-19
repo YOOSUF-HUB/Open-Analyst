@@ -3,8 +3,9 @@ Settings → provider, and the assistant status report.
 
 ``assistant_status`` never contacts the provider and never includes secrets.
 ``create_provider`` is called per turn (M5) so a Phase 7 BYOK resolver can
-supply per-owner credentials; the HTTP connection pool and the daily budget
-ledger are shared per process.
+supply per-owner credentials.  The HTTP connection pool and the stored budget
+ledger are shared per process.  There is no fallback to in-memory accounting:
+a caller without a database must pass ``InMemoryUsageLedger`` itself.
 """
 
 from __future__ import annotations
@@ -19,8 +20,10 @@ from app.config import Settings
 from app.services.llm.base import LLMProvider
 from app.services.llm.credentials import CredentialResolver, EnvironmentCredentialResolver
 from app.services.llm.errors import LLMConfigurationError
+from app.services.llm.ledger import PostgresUsageLedger
 from app.services.llm.openai_compatible import OpenAICompatibleProvider, known_structured_mode
-from app.services.llm.usage import DailyTokenBudget, InMemoryUsageLedger, UsageLedger
+from app.services.llm.usage import DailyTokenBudget, UsageLedger
+from app.services.ownership import OwnerContext
 
 SUPPORTED_PROVIDERS = frozenset({"groq"})
 # Planned behind the same adapter; rejected until each passes the
@@ -42,7 +45,8 @@ class AssistantStatus(BaseModel):
 
 _shared_lock = threading.Lock()
 _shared_http_client: httpx2.Client | None = None
-_shared_ledger: UsageLedger = InMemoryUsageLedger()
+# Does not connect until the first LLM request.
+_shared_ledger = PostgresUsageLedger()
 
 
 def _http_client() -> httpx2.Client:
@@ -59,6 +63,11 @@ def close_shared_http_client() -> None:
         if _shared_http_client is not None:
             _shared_http_client.close()
             _shared_http_client = None
+
+
+def settle_pending_usage() -> None:
+    """Last attempt, at shutdown, to store usage whose settlement failed."""
+    _shared_ledger.resolve_pending()
 
 
 def _provider_name(settings: Settings) -> str:
@@ -111,11 +120,14 @@ def create_provider(
     settings: Settings,
     *,
     resolver: CredentialResolver | None = None,
-    owner: object | None = None,
+    owner: OwnerContext | None = None,
     http_client: httpx2.Client | None = None,
     ledger: UsageLedger | None = None,
 ) -> LLMProvider:
-    """Build the configured provider; raises ``LLMConfigurationError`` if unusable."""
+    """Build the configured provider; raises ``LLMConfigurationError`` if unusable.
+
+    Usage is recorded for ``owner`` as well as globally.
+    """
     provider = _provider_name(settings)
     if provider == "disabled":
         raise LLMConfigurationError("The assistant is disabled (LLM_PROVIDER=disabled).")
@@ -134,6 +146,10 @@ def create_provider(
         max_output_tokens=settings.llm_max_output_tokens,
         request_timeout_s=settings.llm_request_timeout_seconds,
         max_retries=settings.llm_max_retries,
-        budget=DailyTokenBudget(settings.llm_daily_token_budget, ledger or _shared_ledger),
+        budget=DailyTokenBudget(
+            settings.llm_daily_token_budget,
+            _shared_ledger if ledger is None else ledger,
+            owner=owner,
+        ),
         http_client=http_client or _http_client(),
     )
