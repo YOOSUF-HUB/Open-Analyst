@@ -80,7 +80,7 @@ open-analyst/
 - `exceptions.py` — Global exception handlers
 - `api/v1/router.py` — API v1 router aggregation
 - `api/v1/routes/` — Individual route modules
-- `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, `UTCDateTime` type)
+- `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, conversation and LLM usage tables, `UTCDateTime` type)
 - `schemas/` — Pydantic request/response models
 - `services/` — ingestion, profiling, storage, analysis (DuckDB engine, records), llm (provider layer)
 
@@ -246,8 +246,10 @@ docker compose down -v
   (Q1–Q20). Implement milestones in order, one at a time, and only after the
   previous milestone is approved.
 - M3.1 (database design, approved; provenance keys corrected) is in
-  `docs/PHASE_03_M3_1_DESIGN.md`. Next are M3.2 (database), M3.3 (services) and
-  M3.4 (API). Do not start M3.2 without approval.
+  `docs/PHASE_03_M3_1_DESIGN.md`. M3.2 (database foundation) is implemented.
+  Next are M3.3 (services) and M3.4 (API). Do not start M3.3 without approval.
+- Handlers that use the database must be plain `def`, never `async def`: the
+  connection pool is shared, and waiting for it must not block the event loop.
 - Provenance between tool invocations, plans and analysis records is enforced by
   PostgreSQL composite keys. SQLite cannot enforce it fully, so test it in
   `tests/postgres` (M3.1 design §3.9).
@@ -266,9 +268,15 @@ docker compose down -v
   retries, typed errors, usage/budget, `FakeProvider`), LLM settings,
   `GET /api/v1/assistant/status`, opt-in `pytest -m llm_live` check, lock files
 
+**Implemented (Phase 3 M3.2 — database foundation):**
+- One shared engine and connection pool (`app/database.py`, `DB_POOL_*`
+  settings); pool exhaustion returns 503 with `Retry-After`
+- Conversation and LLM usage tables, `analysis_records.origin` and
+  `conversation_id` (models and one migration; no code writes to them yet)
+
 **NOT implemented yet — do not add prematurely:**
 - Natural-language analysis: nothing calls the provider yet (Phase 3, M5)
-- Conversation tables, services and CRUD API (Phase 3, M3.2–M3.4)
+- Conversation services, budget ledger and CRUD API (Phase 3, M3.3–M3.4)
 - LangGraph workflows and turn processing (Phase 3, M5)
 - Background job infrastructure (no Redis/Celery)
 - Authentication, guest sessions and BYOK (Phase 7)

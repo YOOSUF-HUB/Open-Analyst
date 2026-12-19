@@ -10,10 +10,12 @@
 >   `llm_live` check, bounded dependency ranges and the Python lock files. It
 >   was verified live against Groq `openai/gpt-oss-120b` ("M2 verification" in
 >   §14).
-> - **M3.1** (database design) is revised after review and awaiting final
->   approval: [PHASE_03_M3_1_DESIGN.md](../PHASE_03_M3_1_DESIGN.md). It is the
+> - **M3.1** (database design) is approved:
+>   [PHASE_03_M3_1_DESIGN.md](../PHASE_03_M3_1_DESIGN.md). It is the
 >   **authoritative** schema and persistence design; §7 here is the summary.
-> - **Not implemented yet (M3.2–M7):** conversation tables and API, dataset
+> - **M3.2** (database foundation) is implemented: shared engine and pool,
+>   `def` handlers, the §7.2 tables and their migration.
+> - **Not implemented yet (M3.3–M7):** conversation services and API, dataset
 >   context, tools, findings verification, LangGraph and the Assistant tab.
 > - Open items are in the decisions file §5. None affects the M3 schema.
 >
@@ -106,7 +108,7 @@ calculations.
 | Analysis orchestration | `records.submit_analysis(db, dataset_id, request, storage=, settings=)`: validates, takes a concurrency slot, persists `running` → `completed`/`failed` in short transactions | Each tool call goes through it, so it is validated, capped and audited like a manual analysis |
 | Request schema | `AnalysisRequest` discriminated union (filter, sort, aggregate, describe, correlate) | Reused as the plan-step schema |
 | API conventions | `/api/v1`; create/list nested under the dataset, get/delete flat by id; `{"detail": ...}`; sync `def` for blocking work; UTC `Z` timestamps | Same conventions for conversations |
-| Database access | `get_db()` creates a new engine per request | Fixed in M3 (Q10) |
+| Database access | `get_db()` created a new engine per request | Fixed in M3.2 (Q10) |
 | Frontend | Data Explorer with Profile/Analysis tabs; `services/api.ts` is the only `fetch` caller; `AnalysisResultView` renders any `AnalysisResult` | The Assistant tab reuses the client and the result views |
 | Infrastructure | Compose (postgres, backend, frontend); the backend `environment:` list is explicit; CI runs ruff, pytest (SQLite), a PostgreSQL 16 job, tsc, vitest and the build | M2 adds the variables to `compose.yaml` and `.env.example`; no new services |
 | LLM / LangGraph | None | `openai` in M2, `langgraph` in M5 |

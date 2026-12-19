@@ -129,9 +129,10 @@ apps/backend/app/
 - **Synchronous handlers.** The analysis routes are plain `def`, so FastAPI
   runs them in its threadpool.  An analysis does blocking database, file and
   DuckDB work for up to `ANALYSIS_QUERY_TIMEOUT_SECONDS`; on the event loop
-  that would stall every other request, including health checks.  (The Phase 1
-  dataset routes are still `async def` with blocking calls; Phase 3 M3.2
-  converts them together with the shared connection pool.)
+  that would stall every other request, including health checks.  Since Phase 3
+  M3.2 the dataset and readiness handlers are plain `def` too: every handler
+  that uses the database must be, because a blocking wait for a pooled
+  connection on the event loop would stall the whole process.
 - **Short transactions around execution.** A submit commits the `running`
   record, executes with *no* open transaction (the engine receives an
   immutable `DatasetSnapshot`, never a session-bound ORM object), then
@@ -171,22 +172,22 @@ apps/backend/app/
 
 **Technology:** PostgreSQL 16, SQLAlchemy 2.x (ORM), Alembic (migrations)
 
-**Current state:** Two application tables — `datasets` (Phase 1) and
-`analysis_records` (Phase 2, FK → `datasets` with `ON DELETE CASCADE`).
+**Current state:** `datasets` (Phase 1), `analysis_records` (Phase 2, FK →
+`datasets` with `ON DELETE CASCADE`), and the Phase 3 conversation and LLM
+usage tables (M3.2; schema only, no code writes to them yet):
+`conversations`, `conversation_turns`, `conversation_messages`,
+`analysis_plans`, `tool_invocations`, `llm_calls`, `llm_usage_daily`, plus
+`analysis_records.origin` and `conversation_id`. Composite foreign keys keep
+each tool invocation, its plan and its analysis record in one conversation and
+dataset; PostgreSQL is authoritative, SQLite only approximates this
+([PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md) §3.9).
 CI runs a dedicated PostgreSQL 16 job (`tests/postgres`) against the Alembic
 migrations; the main suite uses in-memory SQLite.
 
 **Migration approach:** Alembic autogenerate from SQLAlchemy models.
-All schema changes must be tracked as versioned migration files.
-
-**Future entities (planned, not yet implemented):**
-- Phase 3 (designed in M3.1, built in M3.2): `conversations` (exactly one guest or user
-  owner), `conversation_turns`, `conversation_messages`, `analysis_plans`,
-  `tool_invocations`, `llm_calls`, `llm_usage_daily`, and
-  `analysis_records.origin` + `conversation_id`. Composite foreign keys keep
-  each tool invocation, its plan and its analysis record in one conversation
-  and dataset; PostgreSQL is authoritative, SQLite only approximates this — see
-  [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
+All schema changes must be tracked as versioned migration files. Review the
+generated file: autogenerate misses CHECK constraints added to existing tables
+and ignores `ddl_if`.
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
@@ -196,17 +197,20 @@ See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
 **Frontend → Backend:** HTTP REST over `VITE_API_BASE_URL` (default: `http://localhost:8000`).
 
-**Backend → Database:** SQLAlchemy (psycopg2), pool_size=5, max_overflow=10.
-Connection string built from `POSTGRES_*` environment variables.
-Known limitation: `get_db()` currently creates a new engine (and pool) per
-request; Phase 3 M3.2 replaces this with one application-level engine (Q10).
+**Backend → Database:** SQLAlchemy (psycopg2). Connection string built from
+`POSTGRES_*` environment variables. `app/database.py` holds one engine, pool
+and session factory per process (Q10): created on first use, so the app starts
+without a database; shared by `get_db()` and the readiness check; disposed in
+the lifespan. The pool allows `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` (5 + 10)
+connections. A request that waits longer than `DB_POOL_TIMEOUT_SECONDS` (5)
+gets `503` with `Retry-After`.
 
 **Inter-service (Docker):** Services communicate via Docker Compose service names
 (e.g., backend connects to `postgres:5432`).
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database designed in M3.1)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database schema added in M3.2)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:

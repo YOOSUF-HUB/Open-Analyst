@@ -28,6 +28,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-open_analyst}
       POSTGRES_USER: ${POSTGRES_USER:-open_analyst}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-5}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       ENVIRONMENT: ${ENVIRONMENT:-development}

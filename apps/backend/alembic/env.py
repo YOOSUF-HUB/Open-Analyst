@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.config import get_settings
 from app.database import Base
 import app.models  # noqa: F401 — ensures models are registered on Base
+from app.models.conversation import SQLITE_ONLY_RECORD_FK
 
 config = context.config
 fileConfig(config.config_file_name)
@@ -20,11 +21,23 @@ config.set_main_option("sqlalchemy.url", settings.db_url)
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    """Skip the one foreign key that the models declare for SQLite only.
+
+    Autogenerate ignores ``ddl_if`` and would report it as missing from
+    PostgreSQL.  Everything else is compared as usual.
+    """
+    return not (
+        type_ == "foreign_key_constraint" and not reflected and name == SQLITE_ONLY_RECORD_FK
+    )
+
+
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -39,7 +52,11 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

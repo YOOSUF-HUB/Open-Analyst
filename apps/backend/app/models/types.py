@@ -21,7 +21,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime
+from sqlalchemy import JSON, DateTime
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
@@ -29,6 +30,11 @@ from app.utils.timestamps import NaiveDatetimeError, to_utc
 
 # Dialects whose stored datetimes are naive but known to be UTC (see above).
 _NAIVE_UTC_DIALECTS = frozenset({"sqlite"})
+
+
+# JSONB on PostgreSQL, JSON on SQLite.  ``none_as_null`` stores Python ``None``
+# as SQL NULL, not as the JSON value ``null``.
+JSON_DOCUMENT = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
 
 class UTCDateTime(TypeDecorator[datetime]):

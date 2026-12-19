@@ -2,8 +2,9 @@
 
 > **Status: approved; D6 corrected and verified on 2026-12-19.** D1–D13 are
 > decided (§13). The correction closes a provenance gap in `tool_invocations`
-> (§3.9). Nothing here is implemented: no model, migration or application code
-> has changed, and M3.2 has not started.
+> (§3.9). **M3.2 is implemented** (§12): engine, handlers, models and migration
+> `d5e6f7a8b9c0`. Services (M3.3) and API (M3.4) have not started. §1 describes
+> the code as it was before M3.2.
 
 Builds on [phases/PHASE_03.md](phases/PHASE_03.md) §7 and
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md)
@@ -297,8 +298,8 @@ analysis_records (conversation_id, dataset_id)         → conversations    (id,
 - `SET NULL` must name the column. A plain `SET NULL` would also clear
   `conversation_id`, which is NOT NULL, so deleting a record would fail. The
   column list needs PostgreSQL 15+ (we use 16) and **SQLAlchemy 2.0.40+**.
-  Versions 2.0.36 and 2.0.39 refuse to compile it. The lock files already pin
-  2.1.10, but `pyproject.toml` allows 2.0.36, so M3.2 must raise that bound.
+  Versions 2.0.36 and 2.0.39 refuse to compile it, so M3.2 raised the lower
+  bound in `pyproject.toml` to 2.0.40.
 
 **PostgreSQL and SQLite.** PostgreSQL is authoritative. SQLite, used only by
 the main test suite, has no column list for `SET NULL`:
@@ -940,7 +941,14 @@ returns its stored result.
 5. Add the constraint and cascade tests.
 6. Run ruff, both test suites and a Docker Compose start.
 
-M3.2 adds no endpoint and does not change any response.
+M3.2 adds no endpoint and does not change any response, except that an
+exhausted pool now gives 503.
+
+**Found while implementing:** the upload handler read the row again after its
+commit, which needs a second connection. With a shared pool that could time
+out and report a saved upload as failed, deleting its file. Upload responses
+are now built before the commit. If the first insert cannot get a connection,
+the stored file is removed.
 
 ---
 

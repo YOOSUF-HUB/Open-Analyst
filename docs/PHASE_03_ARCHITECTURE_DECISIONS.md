@@ -8,7 +8,7 @@ each decision means for the implementation milestones.
 are complete and merged into `main`. The M3.1 review (2026-12-19) approved
 revisions to some of them: they are listed in §3.1 and marked "Revised in M3.1"
 where they apply. The database design is in
-[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 onwards is not implemented.
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 (database foundation) is implemented; M3.3 onwards is not.
 §5 lists what is still open.
 
 ---

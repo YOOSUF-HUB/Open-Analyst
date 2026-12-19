@@ -33,7 +33,7 @@ async def health() -> HealthResponse:
 
 
 @router.get("/ready", response_model=ReadinessResponse)
-async def readiness() -> ReadinessResponse:
+def readiness() -> ReadinessResponse:
     db_ok = check_db_connection()
     if not db_ok:
         logger.warning("Readiness check failed: database unreachable")

@@ -13,9 +13,14 @@ POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
 
 An explicit `DATABASE_URL` environment variable overrides all individual settings.
 
-**Known limitation:** `get_db()` currently creates a new SQLAlchemy engine (and
-connection pool) on every request. Phase 3 M3.2 replaces this with one
-application-level engine and session factory (decision Q10).
+**Connection pool:** one SQLAlchemy engine and session factory per backend
+process (decision Q10), created on first use and disposed at shutdown:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DB_POOL_SIZE` | 5 | Connections kept open |
+| `DB_MAX_OVERFLOW` | 10 | Extra connections under load |
+| `DB_POOL_TIMEOUT_SECONDS` | 5 | Wait for a free connection; then `503` with `Retry-After` |
 
 ---
 
@@ -36,6 +41,13 @@ alembic downgrade -1
 
 Migration files live in `apps/backend/alembic/versions/`.
 They are committed to version control and applied in order.
+
+Apply migrations **before** running new code: the code expects the new
+columns, while old code works on the new schema. With Docker Compose:
+`docker compose exec backend alembic upgrade head`.
+
+Downgrading `d5e6f7a8b9c0` is refused while conversations or assistant analysis
+records exist (see Phase 3 below).
 
 ---
 
@@ -130,12 +142,16 @@ records or datasets are deleted.
 
 ---
 
-## Phase 3 — Planned (designed in M3.1, not implemented)
+## Phase 3 — Schema implemented (M3.2)
 
-Created in Phase 3 **M3.2** by one Alembic migration. The full specification is
-[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md); the reasoning is in
-[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). None
-of these tables exist yet.
+Models: `app/models/conversation.py` and `app/models/llm_usage.py`. The full
+specification is [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md); the
+reasoning is in
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). No
+code writes to these tables yet: the services arrive in M3.3 and the API in
+M3.4.
+
+**Migration:** `d5e6f7a8b9c0_add_conversation_tables.py`
 
 | Table | Purpose | Key constraints |
 |---|---|---|
@@ -147,20 +163,20 @@ of these tables exist yet.
 | `llm_calls` | LLM call metadata: purpose, model, tokens, latency, status, context manifest — **no prompt or response content** | Composite FK → turn CASCADE |
 | `llm_usage_daily` | Daily usage per scope: actual, retained and reserved tokens, logical calls, HTTP requests | PK `(usage_date, scope, scope_id)`, never NULL. No foreign keys, so deleting conversations or datasets does not change it |
 
-Planned additive change to **`analysis_records`**:
+Additive change to **`analysis_records`**:
 
 | Column | Type | Notes |
 |---|---|---|
 | origin | VARCHAR(20) NOT NULL, default `manual` | `manual` · `assistant`; existing rows become `manual` |
 | conversation_id | UUID NULL | Set only for assistant analyses. FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` ON DELETE CASCADE; CHECK `(origin = 'assistant') = (conversation_id IS NOT NULL)`; unique `(id, conversation_id)` |
 
-**Planned provenance integrity:** an invocation, its plan and its analysis
+**Provenance integrity:** an invocation, its plan and its analysis
 record always share one conversation and one dataset. PostgreSQL enforces this.
 SQLite (tests only) links an invocation to its record by `analysis_record_id`
 alone, because it cannot set one column of a composite key to NULL. See the
 M3.1 design §3.9.
 
-**Planned deletion behaviour:**
+**Deletion behaviour:**
 
 - Deleting a conversation deletes its turns, messages, plans, invocations,
   LLM-call rows and its assistant analysis records. Manual analysis records
@@ -169,7 +185,7 @@ M3.1 design §3.9.
 - Deleting one assistant analysis record sets only the invocation's
   `analysis_record_id` to NULL; the invocation and its conversation stay.
 
-**Planned downgrade behaviour:** the migration refuses to downgrade while any
+**Downgrade behaviour:** the migration refuses to downgrade while any
 conversation or assistant analysis record exists, and deletes nothing. The
 operator must back up first and then remove or convert that data by hand.
 Converting assistant records to manual ones starts with clearing
