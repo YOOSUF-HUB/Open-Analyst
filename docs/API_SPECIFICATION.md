@@ -341,8 +341,9 @@ provider and never returns secrets.
 | `structured_mode` | `auto`, `json_schema` or `json_object`; shows `json_object` once this process has fallen back from `json_schema` |
 | `detail` | When `misconfigured`, a safe explanation naming the missing settings (e.g. `"GROQ_API_KEY is not set."`); otherwise `null` |
 
-Always 200. The conversation endpoints (M3/M5) return 503 when the assistant
-is not `ready`.
+Always 200. When the assistant is not `ready`, only submitting a message or
+clarification answers (M5) returns 503. The other conversation endpoints do not
+need the provider and keep working.
 
 **Planned changes to existing endpoints:**
 

@@ -241,10 +241,15 @@ docker compose down -v
   result tables and charts, analysis history (M6)
 
 **Current phase — Phase 3 (Conversational Analysis & LLM Integration):**
-- M1 (architecture and technical decisions) is approved:
+- M1 (architecture) and M2 (LLM provider layer) are complete and merged:
   `docs/phases/PHASE_03.md` and `docs/PHASE_03_ARCHITECTURE_DECISIONS.md`
-  (Q1–Q20). Implement milestones in order (M2 → M7), one at a time, and only
-  after the previous milestone is approved.
+  (Q1–Q20). Implement milestones in order, one at a time, and only after the
+  previous milestone is approved.
+- M3.1 (database design, awaiting final approval) is in
+  `docs/PHASE_03_M3_1_DESIGN.md`. Next are M3.2 (database), M3.3 (services) and
+  M3.4 (API). Do not start M3.2 without approval.
+- The application stays private until Phase 7. One fixed `LOCAL_GUEST_ID` owns
+  all conversations until then, but ownership checks stay in place.
 - Key rules: Groq via the OpenAI Python SDK (`LLM_PROVIDER`, `GROQ_API_KEY`,
   `GROQ_MODEL`; no hard-coded model ids); scripted fake provider in tests and
   CI (no network LLM calls); application-owned tables (no LangGraph
@@ -253,14 +258,15 @@ docker compose down -v
   sample rows sent to the LLM by default; provider secrets never reach
   frontend code or logs.
 
-**Implemented (Phase 3 M2 — verified live against Groq `openai/gpt-oss-120b`; awaiting approval):**
+**Implemented (Phase 3 M2 — complete; verified live against Groq `openai/gpt-oss-120b`):**
 - `services/llm` provider layer (Groq via the OpenAI SDK, structured output,
   retries, typed errors, usage/budget, `FakeProvider`), LLM settings,
   `GET /api/v1/assistant/status`, opt-in `pytest -m llm_live` check, lock files
 
 **NOT implemented yet — do not add prematurely:**
 - Natural-language analysis: nothing calls the provider yet (Phase 3, M5)
-- LangGraph workflows and the conversation API (Phase 3, M5)
+- Conversation tables, services and CRUD API (Phase 3, M3.2–M3.4)
+- LangGraph workflows and turn processing (Phase 3, M5)
 - Background job infrastructure (no Redis/Celery)
 - Authentication, guest sessions and BYOK (Phase 7)
 - Cloud deployment (Phase 7)

@@ -29,6 +29,10 @@ rate limiting, and a free demo tier.
 
 ## Implementation Tasks
 
+- [ ] **Before any public deployment:** replace the fixed local guest with
+      isolated guest credentials, add dataset ownership and authorization, and
+      implement account claiming (M3.1 design §4.3)
+- [ ] Confirm the backend host allows 150 s requests (Phase 3 synchronous turns)
 - [ ] Add Supabase authentication (email, OAuth)
 - [ ] Migrate file storage to Cloudflare R2
 - [ ] Configure Render backend deployment

@@ -14,7 +14,7 @@ POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
 An explicit `DATABASE_URL` environment variable overrides all individual settings.
 
 **Known limitation:** `get_db()` currently creates a new SQLAlchemy engine (and
-connection pool) on every request. Phase 3 M3 replaces this with one
+connection pool) on every request. Phase 3 M3.2 replaces this with one
 application-level engine and session factory (decision Q10).
 
 ---
@@ -130,30 +130,29 @@ records or datasets are deleted.
 
 ---
 
-## Phase 3 — Planned (approved design, not implemented)
+## Phase 3 — Planned (designed in M3.1, not implemented)
 
-Created in Phase 3 **M3** by one Alembic migration. Full column definitions,
-constraints and status transitions are in
-[phases/PHASE_03.md §7](phases/PHASE_03.md#7-data-flow-and-persistence); the
-reasoning is in [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md)
-(Q1, Q7, Q14, Q17, Q19, Q20). None of these tables exist yet.
+Created in Phase 3 **M3.2** by one Alembic migration. The full specification is
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md); the reasoning is in
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). None
+of these tables exist yet.
 
 | Table | Purpose | Key constraints |
 |---|---|---|
 | `conversations` | One conversation per dataset thread; working state (pending clarification) | FK → `datasets` ON DELETE CASCADE; exactly one owner: CHECK `(owner_guest_id IS NULL) <> (owner_user_id IS NULL)` |
-| `conversation_turns` | One row per user message or clarification answer; status `running` · `completed` · `failed` · `cancelled`; lease, cancel flag, progress | Unique `(conversation_id, client_message_id)`; partial unique `(conversation_id) WHERE status = 'running'` |
-| `conversation_messages` | Ordered user/assistant messages with structured payloads (clarifications, plans, verified findings with provenance) | Unique `(conversation_id, seq)`; FK → turn CASCADE |
-| `analysis_plans` | The validated plan of a turn | One per turn; FK CASCADE |
+| `conversation_turns` | One row per user message or clarification answer; status `pending` · `running` · `completed` · `failed` · `cancelled`; lease, cancel flag, progress | Unique `(conversation_id, client_message_id)`; partial unique `(conversation_id) WHERE status IN ('pending','running')` |
+| `conversation_messages` | Ordered user/assistant messages with structured payloads (clarifications, plans, verified findings with provenance) | Unique `(conversation_id, seq)`; composite FK `(turn_id, conversation_id)` → turn CASCADE; size CHECKs on content and payload |
+| `analysis_plans` | The validated plan of a turn | One per turn; composite FK → turn CASCADE |
 | `tool_invocations` | One row per plan step | `analysis_record_id` FK → `analysis_records` ON DELETE SET NULL, unique — results are referenced, not copied |
-| `llm_calls` | LLM call metadata: purpose, model, tokens, latency, status, context manifest — **no prompt or response content** | FK → conversation and turn CASCADE |
-| `llm_usage_daily` | Daily token counters for the shared budget | Not linked to conversations, so deleting a conversation does not reset the budget |
+| `llm_calls` | LLM call metadata: purpose, model, tokens, latency, status, context manifest — **no prompt or response content** | Composite FK → turn CASCADE |
+| `llm_usage_daily` | Daily usage per scope: actual, retained and reserved tokens, logical calls, HTTP requests | PK `(usage_date, scope, scope_id)`, never NULL. No foreign keys, so deleting conversations or datasets does not change it |
 
 Planned additive change to **`analysis_records`**:
 
 | Column | Type | Notes |
 |---|---|---|
 | origin | VARCHAR(20) NOT NULL, default `manual` | `manual` · `assistant`; existing rows become `manual` |
-| conversation_id | UUID NULL, FK → `conversations` ON DELETE CASCADE | Set only for assistant analyses; CHECK `(origin = 'assistant') = (conversation_id IS NOT NULL)` |
+| conversation_id | UUID NULL | Set only for assistant analyses. FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` ON DELETE CASCADE; CHECK `(origin = 'assistant') = (conversation_id IS NOT NULL)` |
 
 **Planned deletion behaviour:**
 
@@ -161,8 +160,20 @@ Planned additive change to **`analysis_records`**:
   LLM-call rows and its assistant analysis records. Manual analysis records
   are untouched.
 - Deleting a dataset deletes its conversations and all its analysis records.
+- Deleting one assistant analysis record sets the invocation's link to NULL.
 
-**Ownership:** `datasets` has no owner columns yet. Dataset ownership, guest
+**Planned downgrade behaviour:** the migration refuses to downgrade while any
+conversation or assistant analysis record exists, and deletes nothing. The
+operator must back up first and then remove or convert that data by hand.
+Without such data it downgrades normally and keeps all manual records. See the
+M3.1 design §9.1.
+
+**Message contents:** messages hold bounded text and payloads only, never
+datasets, previews or full results (M3.1 design §4.4–4.5).
+
+**Ownership:** every conversation has exactly one owner. Until Phase 7 that is
+one fixed local guest, which is acceptable only because the application is
+private. `datasets` has no owner columns yet. Dataset ownership, guest
 sessions and guest-to-account claiming are Phase 7.
 
 ---
