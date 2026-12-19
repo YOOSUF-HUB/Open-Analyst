@@ -77,9 +77,9 @@ See [phases/PHASE_02.md](phases/PHASE_02.md) for full details.
 interprets, asks clarification questions, plans and explains; every number
 comes from the deterministic engine and is verified by code.
 
-**Status:** M1 (architecture and technical decisions) approved. M2 (LLM
-provider layer) implemented and verified against Groq
-(`openai/gpt-oss-120b`), awaiting approval. M3–M7 not started.
+**Status:** M1 (architecture and technical decisions) and M2 (LLM provider
+layer, verified against Groq `openai/gpt-oss-120b`) are complete and merged.
+M3.1 (database design) is awaiting final approval. M3.2–M7 not started.
 
 **Milestones:**
 
@@ -87,14 +87,15 @@ provider layer) implemented and verified against Groq
 |---|---|
 | M1 | Architecture design and technical decisions |
 | M2 | LLM provider abstraction and configuration (Groq via the OpenAI Python SDK; scripted fake for tests) |
-| M3 | Conversation persistence and database foundation (incl. the application-level connection pool) |
+| M3 | Conversation persistence and database foundation: M3.1 design, M3.2 database (incl. the application-level connection pool), M3.3 services, M3.4 conversation API |
 | M4 | Deterministic engine extensions (filtered operations, month/quarter grouping), dataset context, tool layer and validation — testable without an LLM |
 | M5 | LangGraph workflow and conversation API (clarification, plans, cancellation, follow-ups) |
 | M6 | Conversational frontend integration (Assistant tab) |
 | M7 | Evaluation, security and final verification |
 
 See [phases/PHASE_03.md](phases/PHASE_03.md) and
-[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
+[PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md) and
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
 
 ---
 
@@ -143,6 +144,10 @@ See [phases/PHASE_06.md](phases/PHASE_06.md) for full details.
 ## Phase 7 — Public Release
 
 **Goal:** Cloud deployment, authentication, and public demo.
+
+The application stays private and local until this phase. Isolated guest
+credentials, authorization and account claiming must be in place **before** it
+is made public.
 
 **Deliverables:**
 - Vercel frontend deployment

@@ -4,10 +4,12 @@ Companion to [phases/PHASE_03.md](phases/PHASE_03.md), which holds the full
 design. This file records **why**: what was decided, the alternatives, and what
 each decision means for the implementation milestones.
 
-**Status:** M1 finalised. Decisions Q1–Q20 were **approved** at the M1
-architecture review. Nothing here is implemented yet: no application code,
-dependency, migration or configuration has changed in M1. Items in §5 still
-need a decision before the milestone named against them.
+**Status:** Q1–Q20 were **approved** at the M1 architecture review. M1 and M2
+are complete and merged into `main`. The M3.1 review (2026-12-19) approved
+revisions to some of them: they are listed in §3.1 and marked "Revised in M3.1"
+where they apply. The database design is in
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 onwards is not implemented.
+§5 lists what is still open.
 
 ---
 
@@ -63,13 +65,13 @@ need a decision before the milestone named against them.
 | # | Gap | Impact on Phase 3 | Resolution |
 |---|---|---|---|
 | I1 | `get_db()` → `create_engine()` on **every request** | Turns make many short transactions | **Q10:** one application-level engine and pool, in M3 |
-| I2 | Phase 1 dataset routes are `async def` with blocking work | They block the event loop while turns run in the threadpool | Out of Phase 3 scope; remains a known gap |
+| I2 | Phase 1 dataset routes are `async def` with blocking work | They block the event loop while turns run in the threadpool | ~~Out of scope~~ **M3.1-D5:** the handlers become `def` in M3.2, because a shared pool would turn this into failed requests |
 | I3 | `aggregate`, `describe` and `correlate` take no filter | Segment questions cannot be answered | **Q5:** filtered operations in M4 |
 | I4 | No time bucketing | Trend questions cannot be answered | **Q5:** month and quarter grouping in M4 |
 | I5 | `ProfileSummary.top_values` holds raw cell values | Privacy and prompt-injection exposure | **Q6:** excluded from LLM context by default |
 | I6 | No `GET /datasets`, no router: a reload loses the dataset | Older conversations unreachable after reload | Out of scope; reconsider in M6 (§5, U8) |
 | I7 | Stale `running` analysis records are never reconciled | A crashed turn could leave one | **Q14:** stale-turn recovery fails the assistant-owned records of that turn; manual records keep the Phase 2 limitation |
-| I8 | No ownership anywhere | Conversations would be as open as analyses | **Q19:** ownership model designed; enforcement mechanism §5 U1 |
+| I8 | No ownership anywhere | Conversations would be as open as analyses | **Q19:** ownership model designed; fixed local guest until Phase 7 (M3.1-D8) |
 | I9 | Backend uses psycopg2 only | LangGraph's Postgres checkpointer needs psycopg 3 | Avoided by **Q1** |
 
 ---
@@ -153,6 +155,10 @@ allows it**. Render's and any proxy's limits are not yet verified (§5, U4).
 If they are too short, or if workflows grow longer, move to resumable
 execution: `202` plus polling, or SSE. Persisted turn state (Q14) makes that
 switch possible without changing the schema.
+
+**Revised in M3.1:** the deadline rules are defined in the M3.1 design §5.1.
+The environment must allow a 150 s request (deadline plus lease grace) before
+the M5 runner is built.
 
 **Milestone.** M5; verification in Phase 7.
 
@@ -251,6 +257,9 @@ route).
 - The chain conversation → turn → plan → tool invocation → analysis record is
   held by foreign keys: `tool_invocations.analysis_record_id`, unique, with
   `ON DELETE SET NULL`.
+- **Revised in M3.1 (D6):** the foreign key is
+  `(conversation_id, dataset_id)` → `conversations (id, dataset_id)`, so an
+  assistant record always matches its conversation's dataset.
 - Results are stored once, in `analysis_records`, and referenced everywhere
   else.
 
@@ -331,6 +340,9 @@ limits connections.
 using `dependency_overrides`. Add pool settings (`DB_POOL_SIZE`,
 `DB_MAX_OVERFLOW`) if needed.
 
+**Revised in M3.1 (D5):** the dataset and readiness handlers become `def` in the
+same milestone, and `DB_POOL_TIMEOUT_SECONDS` (5) is added.
+
 **Milestone.** M3.
 
 ### Q11 — Documentation drift corrected in M1 finalisation
@@ -394,19 +406,21 @@ from a client (prevents SSRF). BYOK design constraints for Phase 7:
 
 **Decision.** Every turn is a row in `conversation_turns`:
 
-- `status`: `running` · `completed` · `failed` · `cancelled`;
+- `status`: `pending` · `running` · `completed` · `failed` · `cancelled`
+  (`pending` added in M3.1, D1);
 - `lease_expires_at` and `cancel_requested_at`;
 - `client_message_id` and a request fingerprint;
 - progress fields.
 
-The database enforces at most one `running` turn per conversation (partial
-unique index) and unique `(conversation_id, client_message_id)`. A turn whose
+The database enforces at most one active (`pending` or `running`) turn per
+conversation (partial unique index) and unique `(conversation_id, client_message_id)`. A turn whose
 lease has expired is recovered by the next request that touches the
 conversation:
 
 - the turn and its open tool invocations are marked failed (`interrupted`) or
   cancelled;
-- its assistant-owned `running` analysis records are marked failed;
+- the conversation's assistant-owned `running` analysis records are marked
+  failed;
 - a notice message is added;
 - the conversation becomes usable again.
 
@@ -491,11 +505,12 @@ conversation that created them.
 
 - Daily budget counters (`llm_usage_daily`) are not conversation artefacts.
   They hold no content and survive deletion, so deleting a conversation cannot
-  reset the demo budget.
+  reset the demo budget. **Revised in M3.1 (D3, D4):** they are updated by
+  atomic reservations, in their own transaction, separate from `llm_calls`.
 - Deleting a conversation with a live running turn returns 409.
 - Deleting a single assistant analysis record through `DELETE /analyses/{id}`
   stays allowed: the invocation's link becomes NULL, and the stored finding
-  text stays readable (§5, U6).
+  text stays readable (confirmed in M3.1, D9).
 
 **Milestone.** M3.
 
@@ -572,8 +587,9 @@ keep their guest history.
 - M3 adds the owner columns and the constraint to `conversations`.
 - `datasets` has no owner columns yet. Until it does, dataset access is a
   documented pass-through hook.
-- How Phase 3 obtains an owner identity before guest sessions and auth exist
-  is open (§5, U1); it must be decided before M3.
+- **Decided in M3.1 (D8):** Phases 3–6 use one fixed `LOCAL_GUEST_ID`. This is
+  acceptable only because the application stays private until Phase 7.
+  Ownership is still checked on every request.
 
 **Milestone.** M3 (schema, hooks); Phase 7 (auth, guest sessions, dataset
 ownership, claiming).
@@ -606,6 +622,10 @@ are kept; they are assistant-owned and deleted with the conversation (Q17).
 Cancellation is idempotent: repeated requests give the same response, and
 cancelling a finished turn changes nothing and reports its final status.
 
+**Clarified in M3.1 (D10):** the runner checks the flag again when it saves the
+result. A cancel accepted before that always ends the turn as `cancelled`, and
+the answer is discarded.
+
 **Reasoning.** Cancellation must be predictable. Immediate interruption of
 DuckDB is not implemented, so it is not promised.
 
@@ -622,6 +642,30 @@ results.
 
 **Milestone.** M3 (status and columns), M5 (endpoint, checkpoints), M6
 (button).
+
+### 3.1 Revisions approved in M3.1
+
+Numbered M3.1-D1 to M3.1-D13 here, because §4 uses D1–D15 for the old M1
+drafts. Details are in [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md) §13.
+
+| # | Revision | Status | Affects |
+|---|---|---|---|
+| M3.1-D1 | Turn status `pending`, before `running` | Approved | Q14 |
+| M3.1-D2 | `llm_calls` is kept | Approved | Confirms Q1 |
+| M3.1-D3 | `llm_usage_daily` key is `(usage_date, scope, scope_id)`, never NULL | Approved | Q17 |
+| M3.1-D4 | Budget: reserve, then settle, release or retain. HTTP errors are not assumed free | Approved, revised | Q17 |
+| M3.1-D5 | Dataset and readiness handlers become `def` | Approved | Q10, I2 |
+| M3.1-D6 | Composite foreign keys keep conversation, turn and dataset consistent | Approved | Q7 |
+| M3.1-D7 | Bounded dataset values in messages, with concrete size limits | Approved, revised | Q6, Q9 |
+| M3.1-D8 | Fixed `LOCAL_GUEST_ID` while the application is private; isolation in Phase 7 before public deployment | Approved, revised | Q19, U1 |
+| M3.1-D9 | A single assistant record can be deleted | Approved | Q17, U6 |
+| M3.1-D10 | An accepted cancellation wins over a late answer | Approved | Q20 |
+| M3.1-D11 | Only submitting messages and clarification answers needs the provider | Approved, revised | Q3, API |
+| M3.1-D12 | Migration downgrade is refused while conversation data exists | Approved, revised | Q7 |
+| M3.1-D13 | M3 is split into M3.2, M3.3 and M3.4 | Approved | Milestones |
+
+Q1–Q20 otherwise stand. In particular Q1 (no checkpointer) and Q3
+(synchronous turns) are unchanged.
 
 ---
 
@@ -646,18 +690,21 @@ results.
 
 ---
 
-## 5. Remaining items (not yet decided)
+## 5. Remaining items
+
+Struck-through items are decided. None of the open ones affects the M3 schema.
 
 | # | Item | Needed before | Recommendation |
 |---|---|---|---|
-| U1 | **Owner identity in Phase 3.** Q19 requires an owner on every conversation, but neither auth nor guest sessions exist. (a) One deployment-local guest owner (a fixed, documented identifier) for all Phase 3 requests, with no isolation (same as datasets today); guest tokens, auth, dataset owner columns and claiming come in Phase 7. (b) Issue server-generated guest tokens in Phase 3 (a `guest_sessions` table, a token header from the frontend) | M3 | (a): Phases 0–6 run locally, and isolation matters only for the public deployment (Phase 7). The schema and the `OwnerContext` hooks make (b) a contained change later |
+| U1 | ~~Owner identity in Phase 3~~ **Decided in M3.1 (D8):** one fixed `LOCAL_GUEST_ID` for all requests while the application is private. Isolated guest credentials, dataset owners, authentication and claiming are required in Phase 7 before public deployment | M3 | — |
 | U2 | ~~Exact Groq model~~ **Decided in M2:** `openai/gpt-oss-120b`, set through `GROQ_MODEL` only (no code default, Q18). Live check (`pytest -m llm_live tests/live -s`, 3 runs per schema): IntentProbe 3/3 and PlanProbe 3/3, all in strict `json_schema` mode, no repairs, retries or fallbacks; median latency 1.3–1.7 s per call across three runs (details in PHASE_03 §14, "M2 verification"). Cost was not measured; revisit in M7 with the golden scenarios | M2 | — |
 | U3 | ~~Python lock tool and upper bounds~~ **Decided in M2:** `pip-tools`, hashed `requirements.lock` / `requirements-dev.lock` generated in `python:3.12-slim` by `scripts/lock-backend-deps.sh`; CI and the backend Dockerfile install from `requirements-dev.lock`; all backend ranges bounded | M2 | — |
-| U4 | Render (and proxy) request timeout vs 120 s synchronous turns | Phase 7 deployment; earlier if a hosted preview is planned | Verify; if too short, switch to `202` + polling or SSE (Q3) |
+| U4 | Request duration: synchronous turns need at least 150 s. (a) The local stack; (b) the Phase 7 host and any proxy | (a) start of M5; (b) Phase 7 | Test with a slow request. If it is too short, lower the deadline or switch to `202` + polling or SSE (Q3); no migration is needed |
 | U5 | Default limits (120 s turn, 5 plan steps, 8 LLM calls, 2 × 3 clarification questions, 4 concurrent turns) and M7 pass thresholds (e.g. ≥ 90% valid plans, 100% no unverified numbers) | M5 / M6 | Accept the defaults; agree the thresholds in M6 |
-| U6 | Manual `DELETE /analyses/{id}` of an assistant record: allow (link set NULL) or refuse with 409 | M3 | Allow; the stored finding text stays readable |
+| U6 | ~~Deleting an assistant record through `DELETE /analyses/{id}`~~ **Decided in M3.1 (D9):** allowed; the invocation link becomes NULL and the finding text stays | M3 | — |
 | U7 | Plan visibility before execution under synchronous turns (often too fast to see) | M6 | Accept; revisit with SSE |
 | U8 | Dataset list endpoint and router so conversations survive a reload | M6 | Keep out of Phase 3 unless M6 usability testing shows it is needed |
+| U10 | Whether Groq charges for error responses (M3.1-D4 assumes it may) | M7 | Check its documentation or billing data; release only statuses proven free |
 | U9 | Items from the old PHASE_03 draft (SciPy/Statsmodels tests, Polars) | — | Backlog; hypothesis tests later as deterministic tools |
 
 ---

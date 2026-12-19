@@ -2,19 +2,20 @@
 
 > **Status:** Phase 3 is the current phase.
 >
-> - **M1** (architecture and decisions) is finalised. The decisions are
->   approved and recorded in
->   [PHASE_03_ARCHITECTURE_DECISIONS.md](../PHASE_03_ARCHITECTURE_DECISIONS.md)
->   as Q1–Q20.
-> - **M2** (LLM provider layer) is implemented and awaiting review:
->   `services/llm`, the LLM settings, `GET /assistant/status`, the scripted
->   `FakeProvider`, the opt-in `llm_live` check, bounded dependency ranges
->   and the Python lock files. The live check passed against Groq with
->   `openai/gpt-oss-120b` in strict `json_schema` mode (U2 decided; see
->   "M2 verification" in §14).
-> - **Not implemented yet (M3–M7):** LangGraph, conversation tables and API,
->   dataset context, tools, findings verification and the Assistant tab.
-> - Items still open are listed in the decisions file §5 (U1–U9).
+> - **M1** (architecture and decisions) is complete and merged. Decisions
+>   Q1–Q20 are in
+>   [PHASE_03_ARCHITECTURE_DECISIONS.md](../PHASE_03_ARCHITECTURE_DECISIONS.md).
+> - **M2** (LLM provider layer) is complete and merged: `services/llm`, the LLM
+>   settings, `GET /assistant/status`, the scripted `FakeProvider`, the opt-in
+>   `llm_live` check, bounded dependency ranges and the Python lock files. It
+>   was verified live against Groq `openai/gpt-oss-120b` ("M2 verification" in
+>   §14).
+> - **M3.1** (database design) is revised after review and awaiting final
+>   approval: [PHASE_03_M3_1_DESIGN.md](../PHASE_03_M3_1_DESIGN.md). It is the
+>   **authoritative** schema and persistence design; §7 here is the summary.
+> - **Not implemented yet (M3.2–M7):** conversation tables and API, dataset
+>   context, tools, findings verification, LangGraph and the Assistant tab.
+> - Open items are in the decisions file §5. None affects the M3 schema.
 >
 > This file replaces the earlier "Phase 3 — Analytical Engine" draft, which
 > predates the Phase 2 engine.
@@ -235,7 +236,7 @@ class CredentialResolver(Protocol):
 
 | Concern | Design |
 |---|---|
-| Configuration | `Settings` fields (below). `LLM_PROVIDER=disabled` by default: conversation endpoints return 503 "assistant not configured", and the rest of the app is unchanged. Provider settings are separate from agent logic |
+| Configuration | `Settings` fields (below). `LLM_PROVIDER=disabled` by default: submitting messages or clarification answers returns 503 "assistant not configured". Conversations can still be created, read and deleted (M3.1-D11), and the rest of the app is unchanged. Provider settings are separate from agent logic |
 | Groq | OpenAI SDK client with `base_url = GROQ_BASE_URL` (default Groq's OpenAI-compatible endpoint), key from `GROQ_API_KEY`, model from `GROQ_MODEL`. Startup validation: when `LLM_PROVIDER=groq`, a missing key or model makes `/assistant/status` report `misconfigured` and turns return 503 |
 | Model selection | `GROQ_MODEL` is required; there is no default model identifier in code. The M2 live check selected `openai/gpt-oss-120b` (strict `json_schema`, 3/3 per schema, ~1.3–1.7 s median); it is set in `.env`, never in code (decisions §5 U2) |
 | Credentials | `SecretStr`, resolved by `CredentialResolver` per turn. Never logged, returned, stored in the database or exposed to frontend code (no `VITE_*`). `base_url` comes only from server configuration (prevents SSRF) |
@@ -245,7 +246,7 @@ class CredentialResolver(Protocol):
 | Timeouts | Connect 5 s; read `min(LLM_REQUEST_TIMEOUT_SECONDS, remaining turn time)`. SDK built-in retries off (`max_retries=0`); this layer's retry policy applies |
 | Retries | Only on timeout, connection error, 429, 500, 502, 503 and 504. Exponential backoff with jitter, honouring `Retry-After` up to 10 s, at most `LLM_MAX_RETRIES`, never beyond the turn deadline. No retry on 400/401/403/404 or context-length errors |
 | Errors | `LLMConfigurationError`, `LLMAuthenticationError`, `LLMRateLimitError(retry_after)`, `LLMTimeoutError`, `LLMUnavailableError`, `LLMContextLengthError`, `LLMOutputValidationError`, `LLMRefusalError`. All carry user-safe messages; provider exception text is never logged (it may echo prompt content) |
-| Usage | Each call returns token usage (estimated when missing). It is written to `llm_calls` (audit) and added to `llm_usage_daily` (budget) |
+| Usage | Each call returns token usage (estimated when missing). Each HTTP request is reserved in `llm_usage_daily` first, then settled, released or retained (§7.2); `llm_calls` is the audit record |
 | Testing (Q12) | `FakeProvider` returns scripted Pydantic objects or raises scripted errors, injected through dependency overrides. CI never touches the network |
 | Future providers | `openai` (`OPENAI_API_KEY`, `OPENAI_MODEL`) and `ollama` (`OLLAMA_BASE_URL`, `OLLAMA_MODEL`) use the same adapter. The factory rejects them with `LLMConfigurationError` until each has passed the compatibility check (Ollama: Phase 6) |
 
@@ -271,13 +272,19 @@ in M3/M5, `DB_POOL_*` in M3.
 | `LLM_DAILY_TOKEN_BUDGET` | `0` (unlimited) | Global shared-budget guard (demo); per-owner caps in Phase 7 |
 | `LLM_CONTEXT_ALLOW_CATEGORY_VALUES` | `false` | Q6: when `false`, no raw categorical values are ever sent |
 | `CONVERSATION_MAX_MESSAGE_CHARS` | `4000` | User message limit (422 above) |
+| `CONVERSATION_MAX_ASSISTANT_MESSAGE_CHARS` | `12000` | These six limits and where they apply: [M3.1 design](../PHASE_03_M3_1_DESIGN.md) §4.5 |
+| `CONVERSATION_MAX_PAYLOAD_BYTES` | `131072` | Message payload and conversation state, as UTF-8 JSON |
+| `CONVERSATION_MAX_CANDIDATE_VALUES` | `6` | Category values offered per clarification question |
+| `CONVERSATION_MAX_CANDIDATE_VALUE_CHARS` | `120` | Longer values are not offered |
+| `CONVERSATION_MAX_CITED_CELLS` | `48` | Per findings message |
+| `CONVERSATION_MAX_CITED_VALUE_CHARS` | `200` | Longer text is shortened and marked |
 | `CONVERSATION_MAX_CLARIFICATION_ROUNDS` | `2` | Then proceed with stated assumptions |
 | `CONVERSATION_MAX_PLAN_STEPS` | `5` | Per plan |
-| `CONVERSATION_MAX_LLM_CALLS_PER_TURN` | `8` | Hard stop, repairs included |
+| `CONVERSATION_MAX_LLM_CALLS_PER_TURN` | `8` | Hard stop on generation attempts, repairs included |
 | `CONVERSATION_TURN_TIMEOUT_SECONDS` | `120` | Wall-clock budget per turn |
 | `CONVERSATION_TURN_LEASE_GRACE_SECONDS` | `30` | Lease = turn deadline + grace |
 | `MAX_CONCURRENT_CONVERSATION_TURNS` | `4` | Per process; above → 503 + `Retry-After` |
-| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `5` / `10` | M3, application-level pool (Q10) |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT_SECONDS` | `5` / `10` / `5` | M3.2, application-level pool (Q10) |
 
 ### 5.2 Agent workflow (`services/agent`)
 
@@ -298,13 +305,17 @@ class OwnerContext(BaseModel):
     guest_id: UUID | None      # exactly one of guest_id / user_id is set
     user_id: UUID | None
 
-def resolve_owner(request) -> OwnerContext: ...                    # Phase 3: see decisions §5 U1
+def resolve_owner(request) -> OwnerContext: ...                    # Phases 3–6: fixed LOCAL_GUEST_ID (M3.1-D8)
 def can_access_dataset(owner, dataset) -> bool: ...                # Phase 3: pass-through (datasets have no owner yet)
 def can_access_conversation(owner, conversation) -> bool: ...      # owner columns must match
 ```
 
 - Every conversation route runs both checks independently. A failure returns
   **404**, so the response does not reveal that the resource exists.
+- **Phases 3–6 use one fixed guest owner.** This gives no isolation and is
+  acceptable only because the application stays private until Phase 7. Isolated
+  guest credentials, authentication and dataset owners are required before
+  public deployment.
 - **Claiming (designed now, built in Phase 7):**
   - A signed-in user presents the guest token.
   - In one transaction, the server sets `owner_user_id = user` and
@@ -451,6 +462,7 @@ class TurnState(TypedDict, total=False):
 | Between steps | No further step starts; remaining steps → `cancelled`; plan → `partially_completed`; completed analysis records are kept |
 | While a DuckDB step runs | **Not interrupted.** The step finishes or reaches `ANALYSIS_QUERY_TIMEOUT_SECONDS`; its record is kept; then the runner stops |
 | While an LLM call is in flight | Not aborted. Its output is discarded |
+| After the last check but before the answer is saved | The flag is checked again when saving: turn → `cancelled`, answer discarded (M3.1-D10) |
 | After the turn finished | No change; the response reports the final status |
 
 The checks read `conversation_turns.cancel_requested_at` in a short query. A
@@ -490,7 +502,7 @@ sequenceDiagram
   UI->>API: {content, client_message_id}
   API->>T: run_turn(owner, ...)
   T->>DB: recover stale turn if lease expired — short TX
-  T->>DB: insert turn (running, lease) + user message — short TX<br/>(unique client_message_id; one running turn per conversation)
+  T->>DB: accept turn (pending), claim it (running, lease) + user message — one short TX<br/>(unique client_message_id; one active turn per conversation)
   T->>G: invoke(TurnState) — no DB transaction held
   G->>LLM: understand → IntentAssessment
   G->>LLM: plan → AnalysisPlan
@@ -505,12 +517,15 @@ sequenceDiagram
   API-->>UI: 200
 ```
 
-`llm_calls` rows (with their `llm_usage_daily` increment) and
+`llm_usage_daily` reservations and their closing updates, `llm_calls` rows and
 `tool_invocations` updates are written **as they happen**, each in its own
 short transaction. A crash therefore still leaves an audit trail. As in
 Phase 2, no transaction stays open while the LLM or DuckDB runs.
 
-### 7.2 Tables (created in M3; one Alembic migration)
+### 7.2 Tables (created in M3.2; one Alembic migration)
+
+Summary. Constraints, indexes, delete rules and size limits are specified in
+[PHASE_03_M3_1_DESIGN.md](../PHASE_03_M3_1_DESIGN.md) §3, which takes precedence.
 
 Application tables are the **only** durable state (Q1). Results are stored
 once, in `analysis_records`, and referenced everywhere else (Q7).
@@ -520,9 +535,6 @@ erDiagram
   datasets ||--o{ conversations : "ON DELETE CASCADE"
   datasets ||--o{ analysis_records : "ON DELETE CASCADE"
   conversations ||--o{ conversation_turns : "CASCADE"
-  conversations ||--o{ conversation_messages : "CASCADE"
-  conversations ||--o{ analysis_plans : "CASCADE"
-  conversations ||--o{ llm_calls : "CASCADE"
   conversations |o--o{ analysis_records : "conversation_id CASCADE (assistant only)"
   conversation_turns ||--o{ conversation_messages : "CASCADE"
   conversation_turns ||--o| analysis_plans : "CASCADE"
@@ -543,8 +555,9 @@ erDiagram
 | title | VARCHAR(200) NULL | First user message, truncated (no LLM call) |
 | status | VARCHAR(30) | `idle` · `awaiting_clarification` · `processing`; updated with turn transitions |
 | state | JSONB | Small working state: `pending_clarification`, `clarification_rounds`, `objective`, `assumptions`, `last_plan_id`, `context_fingerprint`, `state_version` |
-| provider / model | VARCHAR | Snapshot at creation, for audit and display |
-| last_seq | INTEGER | Message sequence allocation |
+| provider / model | VARCHAR NULL | Of the latest accepted turn, for display; NULL until then |
+| last_seq / last_turn_no | INTEGER | Sequence allocation |
+| — | UNIQUE | `(id, dataset_id)`, the target of the `analysis_records` FK |
 | created_at / updated_at / last_message_at | timestamptz (`UTCDateTime`) | |
 
 **`conversation_turns`** (Q14, Q20)
@@ -557,26 +570,29 @@ erDiagram
 | input_kind | VARCHAR(30) | `message` · `clarification_answer` |
 | client_message_id | VARCHAR(64) | Unique `(conversation_id, client_message_id)`: idempotency |
 | request_fingerprint | CHAR(64) | SHA-256 of the normalised input; detects the same id with different content |
-| status | VARCHAR(20) | `running` · `completed` · `failed` · `cancelled` |
+| status | VARCHAR(20) | `pending` · `running` · `completed` · `failed` · `cancelled` |
 | outcome | VARCHAR(30) NULL | `answer` · `clarification` · `direct_reply` · `failure` · `cancelled` |
 | current_node | VARCHAR(40) NULL | Progress for polling |
 | steps_total / steps_completed | SMALLINT | Progress for polling |
-| lease_expires_at | timestamptz | `started_at + CONVERSATION_TURN_TIMEOUT_SECONDS + grace` |
+| lease_expires_at | timestamptz | Claim time `+ CONVERSATION_TURN_TIMEOUT_SECONDS + grace`, by the database clock |
 | cancel_requested_at | timestamptz NULL | Set by the cancel endpoint; idempotent |
 | error_code | VARCHAR(40) NULL | e.g. `interrupted`, `timeout`, `llm_unavailable` |
-| started_at / finished_at | timestamptz | |
-| — | Partial unique index | `(conversation_id) WHERE status = 'running'`: one active turn per conversation |
+| created_at / started_at / finished_at | timestamptz | |
+| — | Partial unique index | `(conversation_id) WHERE status IN ('pending','running')`: one active turn per conversation |
+| — | UNIQUE | `(id, conversation_id)`, the target of the composite FKs below |
 
 Turn status transitions:
 
 ```
-(insert with lease) running ─┬─► completed   outcome answer | clarification | direct_reply
-                             ├─► failed      error_code set (incl. interrupted on stale lease)
-                             └─► cancelled   cancel observed, or a stale turn with cancel_requested_at
+(insert) pending ─► running ─┬─► completed   outcome answer | clarification | direct_reply
+            │                ├─► failed      error_code set (incl. interrupted on stale lease)
+            │                └─► cancelled   cancel observed, or a stale turn with cancel_requested_at
+            └─► cancelled | failed           cancelled or expired before it was claimed
 ```
 
-All three outcomes are terminal. The conversation is `processing` while a
-`running` turn exists. When the turn ends, it becomes
+All three outcomes are terminal. In Phase 3 a turn is accepted and claimed in
+one transaction, so `pending` is never visible to clients. The conversation is
+`processing` while an active turn exists. When the turn ends, it becomes
 `awaiting_clarification` if `state.pending_clarification` is set, otherwise
 `idle`.
 
@@ -585,13 +601,12 @@ All three outcomes are terminal. The conversation is `processing` while a
 | Column | Type | Notes |
 |---|---|---|
 | id | UUID PK | |
-| conversation_id | UUID FK CASCADE | |
-| turn_id | UUID FK → conversation_turns CASCADE | |
+| conversation_id, turn_id | UUID | Composite FK → `conversation_turns (id, conversation_id)` CASCADE |
 | seq | INTEGER | Unique `(conversation_id, seq)` |
 | role | VARCHAR(20) | `user` · `assistant` |
 | kind | VARCHAR(30) | `text` · `clarification_request` · `clarification_answer` · `plan` · `findings` · `notice` · `error` |
-| content | TEXT | Plain text, shown as-is (no HTML) |
-| payload | JSONB NULL | Questions/options; answers; plan summary + `plan_id`; verified findings with provenance (§11.4) |
+| content | TEXT | Plain text, shown as-is (no HTML); size CHECK |
+| payload | JSONB NULL | Questions/options; answers; plan summary + `plan_id`; verified findings with provenance (§11.4); size CHECK. Never datasets, previews or full results |
 | created_at | timestamptz | |
 
 **`analysis_plans`**
@@ -599,8 +614,7 @@ All three outcomes are terminal. The conversation is `processing` while a
 | Column | Type | Notes |
 |---|---|---|
 | id | UUID PK | |
-| conversation_id | UUID FK CASCADE | For listing |
-| turn_id | UUID FK CASCADE, unique | At most one plan per turn |
+| conversation_id, turn_id | UUID | Composite FK → turns CASCADE; `turn_id` unique: at most one plan per turn |
 | objective | TEXT | |
 | plan | JSONB | Validated `AnalysisPlan` |
 | status | VARCHAR(30) | `validated` · `executing` · `completed` · `partially_completed` · `failed` · `cancelled` · `rejected` |
@@ -614,7 +628,7 @@ All three outcomes are terminal. The conversation is `processing` while a
 |---|---|---|
 | id | UUID PK | |
 | plan_id | UUID FK CASCADE | |
-| step_id | VARCHAR(20) | `s1`… |
+| step_no / step_id | SMALLINT / VARCHAR(20) | Order; `s1`… Each unique per plan |
 | tool_name | VARCHAR(50) | Registry name, e.g. `analysis.aggregate` |
 | arguments | JSONB | Validated request (`model_dump(mode="json")`) |
 | status | VARCHAR(20) | `pending` · `running` · `completed` · `failed` · `cancelled` |
@@ -627,15 +641,14 @@ All three outcomes are terminal. The conversation is `processing` while a
 | Column | Type | Notes |
 |---|---|---|
 | id | UUID PK | |
-| conversation_id | UUID FK CASCADE | |
-| turn_id | UUID FK CASCADE | |
+| conversation_id, turn_id | UUID | Composite FK → turns CASCADE |
 | purpose | VARCHAR(40) | Node name |
 | provider / model | VARCHAR | |
 | prompt_version | VARCHAR(20) | |
 | structured_mode | VARCHAR(20) | `json_schema` · `json_object` |
 | context_manifest | JSONB NULL | Which context items were sent (column refs, flags, reason codes; never values) |
 | input_tokens / output_tokens | INTEGER | `usage_estimated` bool |
-| latency_ms / attempts | INTEGER / SMALLINT | |
+| latency_ms / attempts / requests | INTEGER / SMALLINT / SMALLINT | One row per logical call; attempts include the repair, requests include retries |
 | status / error_code | VARCHAR | Error class only |
 | created_at | timestamptz | |
 
@@ -643,19 +656,30 @@ All three outcomes are terminal. The conversation is `processing` while a
 
 | Column | Type | Notes |
 |---|---|---|
-| usage_date | DATE | UTC day |
-| scope | VARCHAR(20) | `global` in Phase 3; `guest` / `user` in Phase 7 |
-| scope_id | UUID NULL | |
-| provider | VARCHAR(30) | |
-| input_tokens / output_tokens / calls | BIGINT / BIGINT / INTEGER | Upserted in the same transaction as each `llm_calls` row |
-| — | Unique | `(usage_date, scope, scope_id, provider)` |
+| usage_date | DATE | PK. UTC day |
+| scope | VARCHAR(20) | PK. `global` (enforced) and `guest` (recorded) in Phase 3; `user` in Phase 7 |
+| scope_id | UUID NOT NULL | PK. Nil UUID for `global`. A NULL here would make every upsert add a row |
+| input_tokens / output_tokens | BIGINT | Actual usage |
+| retained_tokens | BIGINT | Reservations whose real usage is unknown |
+| reserved_tokens | BIGINT | Requests in flight |
+| calls / http_requests | INTEGER | Logical calls / HTTP attempts including retries and repairs |
+
+It has no foreign keys. Each HTTP request is **reserved** atomically before it
+is sent, then closed once:
+
+- **settled** with actual usage;
+- **released** if it never reached the provider;
+- **retained** if the usage is unknown. This includes HTTP errors, which are
+  not assumed to be free.
+
+This happens in its own transaction, separate from `llm_calls`.
 
 **`analysis_records` — additive changes (Q7):**
 
 | Column | Type | Notes |
 |---|---|---|
 | origin | VARCHAR(20) NOT NULL, server default `manual` | `manual` · `assistant`; existing rows become `manual` |
-| conversation_id | UUID NULL FK → conversations ON DELETE CASCADE, indexed | Set only for assistant analyses |
+| conversation_id | UUID NULL, indexed | Set only for assistant analyses. Composite FK `(conversation_id, dataset_id)` → `conversations (id, dataset_id)` CASCADE |
 | — | CHECK | `(origin = 'assistant') = (conversation_id IS NOT NULL)` |
 
 `records.submit_analysis` gains optional `origin` and `conversation_id`
@@ -683,33 +707,40 @@ conversation ─► conversation_turn ─► analysis_plan ─► tool_invocatio
 
 **Starting a turn**, in one short transaction:
 
-1. Recover a stale running turn, if any (below).
-2. Insert the turn (`running`, with a lease) and the user message.
+1. Lock the conversation row (`FOR NO KEY UPDATE`).
+2. Recover a stale active turn, if any (below).
+3. Insert the turn and the user message, and claim the turn (`running`, with a
+   lease).
+
+A stored result for the same `client_message_id` is returned before provider
+availability or capacity is checked.
 
 The unique and partial-unique constraints decide what happens next:
 
 | Situation | Response |
 |---|---|
 | Same `client_message_id`, same fingerprint, turn finished | 200 with the stored `TurnResponse`, rebuilt from that turn's messages |
-| Same `client_message_id`, same fingerprint, turn running | 409 `turn_in_progress` with the `turn_id` |
+| Same `client_message_id`, same fingerprint, turn active | 409 `turn_in_progress` with the `turn_id` |
 | Same `client_message_id`, different fingerprint | 422 |
-| A different turn is running | 409 `turn_in_progress` |
+| A different turn is active | 409 `turn_in_progress` |
 
 **Deadline.** The runner never starts an LLM call or a step that cannot finish
 before the deadline. A step needs `ANALYSIS_QUERY_TIMEOUT_SECONDS` plus a
 margin, and an LLM call's timeout is capped by the remaining time. The lease
-(deadline plus grace) therefore bounds a live turn.
+(deadline plus grace) covers normal overruns, and a runner that outlives it is
+stopped by the status check on every write. The exact time rules are in the
+[M3.1 design](../PHASE_03_M3_1_DESIGN.md) §5.1.
 
 **Stale-turn recovery.** It runs on any request that touches the conversation
 (a new turn, `GET` conversation, `GET` turn, cancel, delete). If the
-conversation has a `running` turn whose `lease_expires_at < now`:
+conversation has an active turn whose `lease_expires_at < now`:
 
 - The turn becomes `failed` (`error_code = interrupted`), or `cancelled` if a
   cancel had been requested.
 - Its `pending`/`running` tool invocations become `failed` or `cancelled`, and
   the plan becomes `failed` or `partially_completed`.
-- **Linked assistant-origin analysis records still `running` become `failed`**
-  ("interrupted"). Manual records keep the Phase 2 limitation.
+- **The conversation's assistant-origin analysis records still `running` become
+  `failed`** ("interrupted"). Only one turn can be active, so they belong to it. Manual records keep the Phase 2 limitation.
 - A `notice` message is added.
 - The conversation status is recomputed from `state`. A pending clarification
   survives, because `state` is written only when a turn commits.
@@ -731,6 +762,10 @@ conversation has a `running` turn whose `lease_expires_at < now`:
   everything above, and to all its analysis records. A turn running at that
   moment fails its next write and stops, as Phase 2 analyses already do (409
   semantics).
+- **Deleting one assistant analysis record** is allowed; the invocation link
+  becomes NULL (M3.1-D9).
+- **Migration downgrade** is refused while any conversation or assistant record
+  exists (M3.1-D12).
 - **Retention:** none in Phase 3. Phase 7 scheduled cleanup.
 
 ---
@@ -907,10 +942,10 @@ Validation (`plan_validation.py`, all code, before any execution):
 - Steps run in order with no dependencies between them. Before each step the
   executor checks cancellation, the remaining turn time and slot capacity.
 - Each step:
-  1. sets its invocation to `running`;
-  2. calls `submit_analysis`;
-  3. stores `analysis_record_id`;
-  4. sets `completed` or `failed`, with a code and a user-safe message.
+  1. calls `submit_analysis`, which creates the record, links it to the
+     invocation and sets the invocation to `running` in one transaction, so a
+     crash cannot leave an unlinked record;
+  2. sets `completed` or `failed`, with a code and a user-safe message.
 - Error codes:
 
   | Code | Phase 2 cause |
@@ -1082,8 +1117,8 @@ class Finding(BaseModel):
 class Findings(BaseModel):
     summary: str = Field(max_length=600)
     findings: list[Finding] = Field(max_length=8)
-    limitations: list[str] = Field(max_length=5)
-    suggested_follow_ups: list[str] = Field(max_length=3)
+    limitations: list[str] = Field(max_length=5)            # each ≤ 300 characters
+    suggested_follow_ups: list[str] = Field(max_length=3)   # each ≤ 200 characters
 ```
 
 **Result-cell identification.** A `CellRef` is resolved like this:
@@ -1133,7 +1168,8 @@ Each delivered finding is stored in the `findings` message payload with:
 
 - `finding_id`, `statement`, `kind` and `verification: "verified"`;
 - `references`: for each reference, `{type, step_id, tool_invocation_id,
-  analysis_record_id, row, column | key | field, value}`;
+  analysis_record_id, row, column + column_index | key | field, value}`, at
+  most 48 per message, with text values shortened to 200 characters;
 - `turn_id`, `plan_id`, the `llm_call_id` of the interpret call and its
   `prompt_version`.
 
@@ -1157,7 +1193,10 @@ Conventions match Phase 2:
 - handlers are sync `def`;
 - timestamps are UTC with a `Z` suffix;
 - a malformed UUID returns 422;
-- an owner mismatch returns 404.
+- an owner mismatch returns 404;
+- provider availability is checked only where inference is needed: submitting a
+  message or clarification answers (M3.1-D11). Everything else works with
+  `LLM_PROVIDER=disabled`.
 
 | Method | Path | Success | Milestone |
 |---|---|---|---|
@@ -1201,7 +1240,7 @@ Errors:
 | 400 | Dataset not profiled |
 | 409 | A turn is already running (body carries `turn_id`); answers for a clarification that is no longer pending; delete during a live turn |
 | 429 | Daily token budget exhausted (`Retry-After` until reset) |
-| 503 | Assistant disabled or misconfigured; concurrent-turn cap reached (`Retry-After`); provider unavailable after retries before the turn could start |
+| 503 | Submitting a message or clarification answers while the assistant is disabled or misconfigured (nothing is stored); concurrent-turn cap reached (`Retry-After`); provider unavailable after retries before the turn could start |
 | 504 | Turn deadline exceeded. An `error` message is persisted and the conversation stays usable |
 
 **Idempotency rules** are in section 7.4. **Cancellation** is idempotent:
@@ -1227,26 +1266,30 @@ once a second to show the plan and the Cancel button.
 | Dataset privacy (Q6) | Metadata and profile only by default. No raw categorical values, preview or sample rows unless the operator enables bounded samples, and those are recorded in the manifest. The UI states which provider receives dataset metadata. Ollama (later) keeps everything local |
 | Structured output (Q15) | Pydantic models with length caps and enums; one repair; then a typed error. No `eval`, no dynamic code |
 | Tool allow-listing | Closed registry; each request re-validated by the Phase 2 builder; the dataset is bound by the server |
-| Ownership (Q19) | Exactly one owner per conversation (CHECK); dataset and conversation access checked independently; 404 on mismatch. The Phase 3 identity mechanism is decisions §5 U1. Auth and guest sessions come in Phase 7 |
+| Ownership (Q19) | Exactly one owner per conversation (CHECK); dataset and conversation access checked independently; 404 on mismatch. Phases 3–6 use one fixed local guest, acceptable only while the application is private (M3.1-D8). Auth and guest sessions come in Phase 7 |
 | Limits | Message ≤ 4 000 characters; ≤ 3 questions × ≤ 2 rounds; ≤ 5 plan steps; ≤ 8 LLM calls per turn; 120 s turn deadline; output tokens capped per call; context budget; daily token budget; concurrent turns per process |
 | Rate limits (provider) | 429 → bounded retry honouring `Retry-After` → `LLMRateLimitError` → user-safe message. Per-client limits need identity (Phase 7) |
 | Timeouts | Per HTTP call (connect 5 s; read ≤ 60 s, capped by the remaining turn time); per analysis (existing 30 s); per turn (120 s, checked before every LLM call or step) |
 | Retries | Transient errors only, with backoff and jitter, within the deadline. Schema repair 1; plan repair ≤ 2; interpret retry 1 |
-| Idempotency and leases (Q14) | Unique `client_message_id` per conversation; one running turn per conversation (partial unique index); lease = deadline + grace; stale-turn recovery |
+| Idempotency and leases (Q14) | Unique `client_message_id` per conversation; one active turn per conversation (partial unique index); lease = deadline + grace; stale-turn recovery |
 | Cancellation (Q20) | Cooperative, at the checkpoints in 6.5; idempotent; never claims to interrupt a running DuckDB query |
 | Logs | Ids, node names, error classes, token counts and latency only. Never prompts, responses, cell values, column names (logged by ref) or keys. The `openai` and `httpx` loggers are set to WARNING; provider exception messages are not logged |
 | Failure isolation | `LLM_PROVIDER=disabled` by default; LLM outages never affect dataset or manual-analysis features |
 
 ### 13.1 Public deployment constraints (Phase 7; nothing deployed in Phase 3)
 
+The application stays **private and local until Phase 7**. Before any public
+deployment, Phase 7 must replace the fixed local guest with isolated guest
+credentials, real authorization (including datasets) and account claiming.
+
 | Target | How the design stays compatible |
 |---|---|
 | **Vercel (frontend)** | Static build. The only configuration is `VITE_API_BASE_URL`; no provider keys and no `VITE_*` secrets. Progress uses ordinary polling (no websockets). Cancel is a separate small request. CORS origins are explicit |
-| **Render (FastAPI backend)** | Synchronous turns ≤ 120 s. Render's and any proxy's request timeouts are **not verified** (decisions §5 U4); if too short, switch to `202` + polling or SSE (Q3). Leases live in the database, so several instances are safe; per-process caps multiply by the number of instances |
+| **Render (FastAPI backend)** | Synchronous turns ≤ 120 s; the host must allow requests of at least 150 s. Render's and any proxy's request timeouts are **not verified** (decisions §5 U4); if too short, switch to `202` + polling or SSE (Q3). Leases live in the database, so several instances are safe; per-process caps multiply by the number of instances |
 | **Supabase (PostgreSQL)** | All tables through Alembic; psycopg2 (no psycopg 3, no checkpointer). The application-level pool (Q10) must stay within Supabase's connection limits. Use the session pooler or a direct connection; psycopg2 does not depend on server-side prepared statements. Phase 7 auth user ids fill `owner_user_id` |
 | **Cloudflare R2 (files)** | Conversations never touch files. Tools go through `submit_analysis` → `dataset_loader` → the storage abstraction, so moving dataset files to R2 does not change the agent. R2 fetch time counts toward the turn deadline |
 | **Optional BYOK** | A second `CredentialResolver` behind the same interface (Q13). Keys stay server-side per turn; never echoed or logged |
-| **Shared demo budget** | `llm_usage_daily` (global in Phase 3; per guest or user in Phase 7) enforces `LLM_DAILY_TOKEN_BUDGET` → 429. It survives conversation deletion. Demo inference uses the server's Groq key |
+| **Shared demo budget** | `llm_usage_daily` (global in Phase 3; per guest or user in Phase 7) enforces `LLM_DAILY_TOKEN_BUDGET` → 429, through atomic reservations. It survives conversation deletion. Demo inference uses the server's Groq key |
 | **Ollama (self-hosted)** | Same adapter through Ollama's OpenAI-compatible `/v1`, enabled once it passes the compatibility check (Phase 6). Raises timeouts for local hardware |
 | **Docker Compose** | No new services in Phase 3. M2 adds `LLM_PROVIDER`, `GROQ_API_KEY`, `GROQ_MODEL` and the related variables to `.env.example` and to the backend `environment:` list; empty defaults keep the assistant disabled |
 
@@ -1258,7 +1301,7 @@ once a second to show the plan and the Cancel button.
 |---|---|---|---|
 | M1 | Architecture design and technical decisions | This document; decisions Q1–Q20; documentation drift fixed | — |
 | M2 | LLM provider abstraction and configuration | `services/llm`: protocol, credential resolver (env), Groq via the OpenAI-compatible adapter, structured-output modes and one repair, retries/timeouts, typed errors, usage accounting, `FakeProvider`; settings; `.env.example` and `compose.yaml` variables; `GET /assistant/status`; mocked-HTTP unit tests; opt-in `llm_live` compatibility check; **Groq model selected**; Python lock file and bounded ranges (Q16). **Deps:** `openai` | M1 approval |
-| M3 | Conversation persistence and database foundation | Application-level engine and pool (Q10); models plus **one Alembic migration** (`conversations` with owner columns + CHECK, `conversation_turns`, `conversation_messages`, `analysis_plans`, `tool_invocations`, `llm_calls`, `llm_usage_daily`, `analysis_records.origin` + `conversation_id` + CHECK); `services/ownership.py` hooks; `submit_analysis` provenance arguments; `conversation/store.py`; conversation CRUD and message-list routes (no LLM); cascade and constraint tests on PostgreSQL | M1 (U1 decided) |
+| M3 | Conversation persistence and database foundation | **M3.1** design ([document](../PHASE_03_M3_1_DESIGN.md)). **M3.2** database foundation: application-level engine and pool (Q10), dataset and readiness handlers to `def`, models and **one Alembic migration** (all §7.2 tables and the `analysis_records` columns), schema, cascade and pool tests. **M3.3** services: `ownership.py`, `conversation/store.py`, turn operations (accept, claim, cancel, finalise, recover), `submit_analysis` provenance, PostgreSQL budget ledger, concurrency tests. **M3.4** API: conversation create, list, get, delete and message list; new analysis response fields | M1 |
 | M4 | Deterministic engine extensions, dataset context, tool layer and validation | Engine: `filters` on aggregate/describe/correlate, `time_bucket` month/quarter, `match_values`; API spec update; `DatasetContext` builder (no values by default), sanitiser, budget, manifest; `ToolRegistry`/`ToolExecutor` with cancellation and deadline checks; `AnalysisPlan` + `plan_validation`; `StepEvidence` + derived values; findings verifier. **All deterministic; fully testable without any LLM** | M3 |
 | M5 | LangGraph workflow and conversation API | `agent/graph.py`, nodes, versioned prompts, routing, clarification (including value questions), repair loops, cancellation routing, error handling; `turns.run_turn` (lease, idempotency, recovery, budget, deadline); message, answer, turn-status, cancel and plan endpoints; `FakeProvider` tests for every edge in 6.3 and every cancellation point in 6.5. **Deps:** `langgraph` | M2, M4 |
 | M6 | Conversational frontend integration | Assistant tab: conversation list, timeline, clarification cards (incl. value choices), plan card with progress and Cancel, findings with evidence chips opening the existing result view, origin labels in Analysis history, 409/429/503/504 handling; Vitest; browser verification | M5 |
@@ -1294,7 +1337,8 @@ Sequence notes:
 Functional:
 
 - [ ] With `LLM_PROVIDER=disabled`, every Phase 0–2 feature and test works
-      unchanged, and the conversation endpoints return 503.
+      unchanged. Conversations can be created, listed, read and deleted;
+      submitting a message or clarification answers returns 503.
 - [ ] With `LLM_PROVIDER=groq` and `GROQ_API_KEY`/`GROQ_MODEL` set, the
       assistant works end to end. No model identifier appears in code.
 - [ ] A conversation can be created for a profiled dataset; creating one for
@@ -1337,6 +1381,11 @@ Safety and reliability:
       turn gets 409.
 - [ ] A turn interrupted by a process kill is recovered on the next request,
       including its assistant `running` analysis records.
+- [ ] Concurrent requests cannot exceed the daily token budget, and deleting a
+      conversation or dataset does not change recorded usage.
+- [ ] A migration downgrade with conversation data is refused and loses
+      nothing.
+- [ ] Messages over the size limits are never stored.
 - [ ] Conversations have exactly one owner (database CHECK); owner mismatch
       returns 404.
 - [ ] No prompt text, response text, cell value or key appears in logs; no

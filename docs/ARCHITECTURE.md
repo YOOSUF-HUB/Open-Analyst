@@ -130,8 +130,8 @@ apps/backend/app/
   runs them in its threadpool.  An analysis does blocking database, file and
   DuckDB work for up to `ANALYSIS_QUERY_TIMEOUT_SECONDS`; on the event loop
   that would stall every other request, including health checks.  (The Phase 1
-  dataset routes are still `async def` with blocking calls — a known gap,
-  not changed in M5.)
+  dataset routes are still `async def` with blocking calls; Phase 3 M3.2
+  converts them together with the shared connection pool.)
 - **Short transactions around execution.** A submit commits the `running`
   record, executes with *no* open transaction (the engine receives an
   immutable `DatasetSnapshot`, never a session-bound ORM object), then
@@ -180,11 +180,11 @@ migrations; the main suite uses in-memory SQLite.
 All schema changes must be tracked as versioned migration files.
 
 **Future entities (planned, not yet implemented):**
-- Phase 3 (approved design, M3): `conversations` (exactly one guest or user
+- Phase 3 (designed in M3.1, built in M3.2): `conversations` (exactly one guest or user
   owner), `conversation_turns`, `conversation_messages`, `analysis_plans`,
   `tool_invocations`, `llm_calls`, `llm_usage_daily`, and
   `analysis_records.origin` + `conversation_id` — see
-  [phases/PHASE_03.md](phases/PHASE_03.md) §7.
+  [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
 
 See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 
@@ -197,18 +197,20 @@ See [DATABASE_DESIGN.md](DATABASE_DESIGN.md) for detailed entity design.
 **Backend → Database:** SQLAlchemy (psycopg2), pool_size=5, max_overflow=10.
 Connection string built from `POSTGRES_*` environment variables.
 Known limitation: `get_db()` currently creates a new engine (and pool) per
-request; Phase 3 M3 replaces this with one application-level engine (Q10).
+request; Phase 3 M3.2 replaces this with one application-level engine (Q10).
 
 **Inter-service (Docker):** Services communicate via Docker Compose service names
 (e.g., backend connects to `postgres:5432`).
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database designed in M3.1)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md).
+Database and persistence design:
+[PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md).
 Implemented so far (M2): the provider layer `app/services/llm` (protocol,
 environment credential resolver, Groq through one OpenAI-compatible adapter,
 structured output with one repair, retries and timeouts, typed errors, token
@@ -254,10 +256,19 @@ Approved key decisions:
   their conversation (Q7, Q17).
 - **Minimal dataset context (Q6).** Metadata and profile statistics only; no
   raw categorical values or sample rows by default.
-- **Synchronous turns (Q3),** with no Redis or Celery. This depends on the
-  hosting timeout being verified (Phase 7).
+- **Synchronous turns (Q3),** with no Redis or Celery. A turn has a 120 s
+  deadline, and the environment must allow 150 s requests: checked locally
+  before M5 and for the host in Phase 7. Turn state is in the database, so
+  asynchronous execution can be added later without a migration.
+- **No open transactions** during LLM calls, file loading or DuckDB runs.
+- **Private until Phase 7.** All conversations belong to one fixed local guest.
+  Ownership is still checked; isolated guests and authentication are required
+  before public deployment.
+- **Atomic token budget.** Each provider request is reserved in PostgreSQL
+  before it is sent. If its real usage is unknown, the reservation is kept.
 - **Assistant off by default.** With `LLM_PROVIDER=disabled`, Phases 0–2 are
-  unaffected.
+  unaffected and conversations can still be created, read and deleted. Only
+  submitting messages or clarification answers returns 503.
 
 Statistical tests are in the backlog, and machine learning is Phase 5.
 
