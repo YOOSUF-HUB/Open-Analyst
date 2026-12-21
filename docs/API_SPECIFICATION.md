@@ -155,7 +155,11 @@ any client that can reach the API can read and delete any analysis.
 ### POST /api/v1/datasets/{dataset_id}/analyses
 
 Validate, execute and persist one analysis.  The body is a discriminated
-object on `operation`:
+object on `operation`.  Unsupported fields are ignored by the existing request
+models, at the top level and in nested objects (conditions, sort columns,
+aggregations, `time_bucket`): they are not rejected, have no effect and are
+not stored in `parameters`.  Clients should not rely on this; send only the
+documented fields.
 
 ```json
 { "operation": "describe" }
@@ -181,6 +185,50 @@ object on `operation`:
 Filter operators: `eq neq gt lt gte lte contains is_null is_not_null` (AND
 semantics).  Aggregation functions: `SUM AVG COUNT MIN MAX MEDIAN STDDEV
 DISTINCT_COUNT` (`SUM AVG MEDIAN STDDEV` need numeric columns).
+An aggregation's output name — its `alias`, or the default
+`<function>_<column>` — must not equal any `group_by` column, compared
+ignoring ASCII letter case as DuckDB does (`"REGION"` collides with
+`region`) → 400.  Such a name would make results sort by the aggregate
+instead of the group.  Aliases are compared with each other exactly.
+
+**Optional `filters` and `time_bucket`** (Phase 3 M4.1, additive):
+
+```json
+{ "operation": "describe", "columns": ["revenue"],
+  "filters": [ { "column": "region", "operator": "eq", "value": "North" } ] }
+
+{ "operation": "correlate", "columns": ["revenue", "units"],
+  "filters": [ { "column": "order_date", "operator": "gte", "value": "2024-01-01" } ] }
+
+{ "operation": "aggregate",
+  "group_by": ["region", "order_date"],
+  "aggregations": [ { "function": "SUM", "column": "revenue" } ],
+  "filters": [ { "column": "units", "operator": "gte", "value": 2 } ],
+  "time_bucket": { "column": "order_date", "unit": "quarter" } }
+```
+
+- `filters` (aggregate, describe, correlate): a list of the same condition
+  objects as `filter.conditions`, combined with AND, applied before grouping
+  or statistics.  Same operators, type checks, value rules and limits (1–20
+  conditions; `MAX_FILTER_CONDITIONS` may be lower → 400).  Omit it or send
+  `null` for no filtering; an empty list is rejected (422).  For correlate,
+  the matrix diagonal is computed from the same filtered rows.
+- `time_bucket` (aggregate only): `{ "column": <name>, "unit": "month" | "quarter" }`
+  groups a datetime column by calendar month or quarter.  The column must
+  exist, have logical type `datetime` and also appear in `group_by`.  Its
+  output column is named `<column>_<unit>` (e.g. `order_date_quarter`) and
+  holds the ISO date of the bucket start — `2024-04-01` for both April 2024
+  and Q2 2024.  Rows are ordered chronologically by bucket within the
+  `group_by` order; rows with a null date form one null bucket, ordered last.
+  The output name must not equal an aggregation alias (explicit or default)
+  or another `group_by` column, ignoring ASCII case (→ 400).  An unknown `unit` → 422; an unknown,
+  non-datetime or ungrouped bucket column → 400.  `time_bucket` is not used by
+  describe or correlate (sent there, it is ignored like any other
+  unsupported field).
+- Zero matching rows: grouped aggregates return no rows; an ungrouped
+  aggregate returns one row (`COUNT` 0, other functions `null`); describe
+  returns `count` 0 and `null` statistics; correlate returns a `null` matrix
+  (also when one row matches).
 
 **Request size limits** (exceeding → 422, before any dataset work):
 filter conditions ≤ 20; sort columns ≤ 10; group-by columns ≤ 5;
@@ -214,7 +262,9 @@ Configured limits (`MAX_*` settings) may be lower; exceeding those → 400.
 }
 ```
 
-`parameters` is the validated request with defaults filled in.
+`parameters` is the validated request with defaults filled in.  The optional
+M4.1 fields (`filters`, `time_bucket`) appear only when set; requests without
+them are stored and returned exactly as before.
 
 `origin` is `manual` for analyses submitted through this endpoint and
 `assistant` for analyses run by the conversational assistant; `conversation_id`
@@ -240,7 +290,8 @@ as stored, independent of the database session time zone.  `completed_at` is
 
 Shapes: filter/sort → the dataset's columns; aggregate → group-by columns
 then aliases (default alias `<function>_<column>`), ordered by the group
-columns; describe → `["column","count","mean","median","std","min","max","q1","q3"]`,
+columns (a bucketed column is output as `<column>_<unit>`, see above);
+describe → `["column","count","mean","median","std","min","max","q1","q3"]`,
 one row per numeric column; correlate → `["column", c1, c2, …]`, a full
 Pearson matrix.  A **truncated** result is still `status: "completed"`; the
 rows are a prefix of the full result, and the whole serialized result stays
@@ -255,7 +306,7 @@ file paths, stack traces or cell values.
 | 404 | Dataset does not exist | No |
 | 400 | Dataset not ready (not `PROFILED`, or sheet not selected) | No |
 | 422 | Stored profile invalid; file type not analysable | No |
-| 400 | Unknown column; function/operator incompatible with column type; value of the wrong type; missing value; invalid/duplicate alias; configured limit exceeded | No |
+| 400 | Unknown column; function/operator incompatible with column type; value of the wrong type; missing value; invalid/duplicate alias; invalid time bucket column or output-name collision; configured limit exceeded | No |
 | 503 | Concurrency limit reached — header `Retry-After: 5` | No |
 | 404 | Dataset's stored file missing or unreadable | Yes — `failed` |
 | 422 | File unparseable, no longer matches its profile, or contains ±Infinity | Yes — `failed` |
@@ -492,9 +543,10 @@ Unknown or another owner's conversation → 404.
 
 - **M3.4 (implemented):** analysis detail and list responses include `origin`
   and `conversation_id` (additive; see Phase 2 above).
-- **M4 (planned):** `aggregate`, `describe` and `correlate` requests accept
-  optional `filters`, and `aggregate` accepts `time_bucket` (`month` |
-  `quarter`) for a datetime group-by column (additive).
+- **M4.1 (implemented):** `aggregate`, `describe` and `correlate` requests
+  accept optional `filters`, and `aggregate` accepts `time_bucket` (`month` |
+  `quarter`) for a datetime group-by column (additive; see Phase 2 above).
+  The rest of M4 is not implemented yet.
 
 Assistant results are read through the existing `GET /api/v1/analyses/{analysis_id}`.
 Until Phase 7 the analysis endpoints show assistant records without a

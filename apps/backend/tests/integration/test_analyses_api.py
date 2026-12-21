@@ -195,6 +195,33 @@ def test_submit_persists_parameters_and_result(
     assert stored.completed_at is not None
 
 
+STORED_PARAMETERS: dict[str, dict] = {
+    "filter": {
+        "operation": "filter",
+        "conditions": [{"column": "revenue", "operator": "gte", "value": 20}],
+    },
+    "sort": {"operation": "sort", "columns": [{"column": "revenue", "direction": "desc"}]},
+    "aggregate": {
+        "operation": "aggregate",
+        "group_by": ["region"],
+        "aggregations": [{"function": "SUM", "column": "revenue", "alias": "total"}],
+    },
+    "describe": {"operation": "describe", "columns": None},
+    "correlate": {"operation": "correlate", "columns": ["revenue", "units"], "method": "pearson"},
+}
+
+
+@pytest.mark.parametrize("operation", list(OPERATION_BODIES))
+def test_stored_parameters_of_existing_requests_are_unchanged(
+    client: TestClient, dataset_id: uuid.UUID, db_engine, operation: str
+) -> None:
+    created = _submit(client, dataset_id, OPERATION_BODIES[operation]).json()
+    assert created["parameters"] == STORED_PARAMETERS[operation]
+    assert (
+        _fresh_record(db_engine, created["record_id"]).parameters == (STORED_PARAMETERS[operation])
+    )
+
+
 def test_get_returns_what_submit_returned(client: TestClient, dataset_id: uuid.UUID) -> None:
     created = _submit(client, dataset_id, OPERATION_BODIES["describe"]).json()
     fetched = client.get(f"/api/v1/analyses/{created['record_id']}")

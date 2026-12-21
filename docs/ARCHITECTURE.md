@@ -230,7 +230,7 @@ gets `503` with `Retry-After`.
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database and persistence services in M3.2–M3.3; conversation API in M3.4)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database and persistence services in M3.2–M3.3; conversation API in M3.4; engine extensions in M4.1)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:
@@ -242,10 +242,11 @@ environment credential resolver, Groq through one OpenAI-compatible adapter,
 structured output with one repair, retries and timeouts, typed errors,
 `FakeProvider`), `GET /api/v1/assistant/status`, and the persistence services
 with the token budget stored in PostgreSQL (M3.3), and the conversation API
-(M3.4: create, list, get and delete conversations, read their messages). The
-provider is disabled by default (`LLM_PROVIDER=disabled`) and nothing calls it
-yet. Everything else in this section (sending messages, the graph, tools,
-verification) is not implemented.
+(M3.4: create, list, get and delete conversations, read their messages), and
+the deterministic engine extensions (M4.1: optional `filters` and `time_bucket`).
+The provider is disabled by default (`LLM_PROVIDER=disabled`) and nothing calls
+it yet. Everything else in this section (dataset context, tools, sending
+messages, the graph, verification) is not implemented.
 
 **Conversation API (M3.4) — decisions and deviations:**
 
@@ -267,6 +268,42 @@ verification) is not implemented.
 - **Scope kept narrow:** sending messages, turn status, cancellation and plans
   stay in M5. Accepting a turn without the runner would leave it blocking the
   conversation until its lease expired.
+
+**Engine extensions (M4.1) — decisions:**
+
+- **One query path.** `aggregate`, `describe` and `correlate` accept optional
+  `filters`, built by the same condition builder as the `filter` operation
+  (`query_builder._build_where_sql`): the same column validation, operator
+  allowlist per type, identifier quoting and `?` parameter binding, and the
+  same `MAX_FILTER_CONDITIONS` limit. No second SQL builder exists. The
+  correlation diagonal comes from a describe query built with the same
+  `filters` (`engine._correlation_diagnostics_query`), so the whole matrix
+  describes the same rows.
+- **Time buckets (D1, D2).** `aggregate.time_bucket = {column, unit}` with
+  `unit` in an allowlist (`month`, `quarter`; the schema rejects anything else
+  and the builder checks again). The column must be a profiled `datetime`
+  column listed in `group_by`; all checks run before DuckDB is opened. The
+  bucket is `CAST(date_trunc('<unit>', col) AS DATE)` in SELECT, GROUP BY and
+  ORDER BY, so values are ISO bucket-start dates (`2024-04-01` for April and
+  for Q2) in chronological order. The output column is `<column>_<unit>`;
+  a collision with an aggregation alias or another group-by column is
+  rejected as a duplicate alias.
+- **Alias collisions (review follow-up; predates M4.1).** DuckDB binds
+  `ORDER BY <name>` to a SELECT alias before a table column and compares
+  identifiers ignoring ASCII case, so `SUM(x) AS "REGION"` grouped by
+  `region` sorted rows by the sum, with ties in no fixed order. Aggregation
+  output names (explicit or default) that equal any `group_by` column, and the
+  bucket label, are now compared ASCII case-insensitively and rejected as a
+  duplicate alias (400) before DuckDB runs and before a record exists.
+- **Stored parameters unchanged (D3).** The new fields are left out of
+  `model_dump` output while unset (a wrap `model_serializer` on the three
+  request models), so records, plan steps and the provenance argument
+  comparison keep their previous JSON for existing requests. Existing fields
+  keep their conventions (`alias: null`, `columns: null`, `value: null`).
+  Regression tests pin the stored parameters of every operation.
+- **No new surface.** No new tables, migration, dependency, endpoint or
+  frontend change; no raw SQL input; DuckDB limits, deadline and result
+  bounds are unchanged.
 
 LLMs interpret, plan and explain. Every number comes from the deterministic
 engine (Phase 2, extended in Phase 3 M4) and is checked by code before it is

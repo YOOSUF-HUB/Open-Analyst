@@ -248,9 +248,10 @@ docker compose down -v
   previous milestone is approved.
 - M3.1 (database design, approved; provenance keys corrected) is in
   `docs/PHASE_03_M3_1_DESIGN.md`. M3.2 (database foundation), M3.3
-  (persistence services) and M3.4 (conversation API) are implemented. Next is
-  M4 (engine extensions, dataset context, tools). Do not start it without
-  approval.
+  (persistence services) and M3.4 (conversation API) are implemented. M4
+  (engine extensions, dataset context, tools) is in progress: M4.1 (engine
+  extensions) is implemented. Next is M4.2 (value matching). Do not start it
+  without approval.
 - Handlers that use the database must be plain `def`, never `async def`: the
   connection pool is shared, and waiting for it must not block the event loop.
 - Transactions that change more than one conversation table use the helpers in
@@ -300,6 +301,14 @@ docker compose down -v
   `GET /conversations/{id}/messages` (`routes/conversations.py`,
   `schemas/conversation.py`); 409 `{detail, turn_id}` while a turn runs
 - `origin` and `conversation_id` in analysis responses (frontend types follow in M6)
+
+**Implemented (Phase 3 M4.1 — engine extensions; M4 is not complete):**
+- Optional `filters` (AND, same conditions and builder as `filter`) on
+  `aggregate`, `describe` and `correlate`; correlate's diagonal uses the same filters
+- Optional `time_bucket` (`month` | `quarter`) on `aggregate` for a datetime
+  `group_by` column; outputs ISO bucket-start dates as `<column>_<unit>`
+- Unset new fields are omitted from stored `parameters`; no migration, no
+  frontend change
 
 **NOT implemented yet — do not add prematurely:**
 - Natural-language analysis: nothing calls the provider yet (Phase 3, M5)

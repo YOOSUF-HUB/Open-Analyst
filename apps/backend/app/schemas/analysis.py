@@ -13,19 +13,39 @@ These schemas define the request/response contract and perform structural valida
 
 Filtering semantics (v1):
   - All conditions are combined with AND.
+  - aggregate, describe and correlate accept the same conditions as optional
+    ``filters`` (Phase 3, M4.1), applied before the computation.
   - Supported operators: eq, neq, gt, lt, gte, lte, contains, is_null, is_not_null.
   - is_null / is_not_null ignore the `value` field.
   - contains performs case-sensitive substring matching on string columns.
   - Numeric type compatibility is enforced by the execution layer, not here.
+
+Time buckets (Phase 3, M4.1):
+  - aggregate accepts ``time_bucket: {column, unit}`` with unit ``month`` or
+    ``quarter``.  The column must be a datetime column listed in ``group_by``;
+    it is grouped by the ISO date on which its bucket starts.
+
+Stored parameters:
+  - A record's ``parameters`` (and a plan step's arguments) are
+    ``model_dump(mode="json")`` of the request.  The optional M4.1 fields are
+    left out of that document when they are not set, so requests that do not
+    use them are stored exactly as before.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, Field, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    field_validator,
+    model_serializer,
+)
 
 from app.utils.timestamps import to_utc
 
@@ -89,6 +109,34 @@ class FilterCondition(BaseModel):
         return value
 
 
+FilterConditions = Annotated[
+    list[FilterCondition], Field(min_length=1, max_length=MAX_FILTER_CONDITIONS_CEILING)
+]
+
+
+class _OmitsUnsetOptions(BaseModel):
+    """Leaves the listed optional fields out of serialised output while they are ``None``.
+
+    Keeps the stored ``parameters`` of requests that do not use the Phase 3
+    M4.1 options identical to what Phase 2 stored.  Every other field keeps
+    the default serialisation (``None`` stays ``null``).
+    """
+
+    _omit_when_unset: ClassVar[tuple[str, ...]] = ()
+
+    # No return annotation on purpose: Pydantic derives the serialisation JSON
+    # schema from it, and any annotation here (even ``dict``) would replace the
+    # model's own schema.  Without one the schema is the model's fields.
+    @model_serializer(mode="wrap")
+    def _omit_unset_options(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for name in self._omit_when_unset:
+                if name in data and data[name] is None:
+                    del data[name]
+        return data
+
+
 class FilterRequest(BaseModel):
     """Filter rows where ALL conditions match (AND semantics, v1)."""
 
@@ -126,12 +174,32 @@ class AggregationSpec(BaseModel):
     alias: str | None = Field(default=None, max_length=MAX_IDENTIFIER_LENGTH)
 
 
-class AggregateRequest(BaseModel):
-    """Group rows and compute aggregate metrics."""
+class TimeBucket(BaseModel):
+    """Group a datetime ``group_by`` column by month or quarter (Phase 3, M4.1).
+
+    The output column holds the ISO date on which each bucket starts (for
+    example ``2024-04-01`` for April 2024, or for the second quarter of 2024)
+    and is named ``<column>_<unit>``.
+    """
+
+    column: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)
+    unit: Literal["month", "quarter"]
+
+
+class AggregateRequest(_OmitsUnsetOptions):
+    """Group rows and compute aggregate metrics.
+
+    ``filters`` (optional, AND) select the rows first.  ``time_bucket``
+    (optional) groups one datetime ``group_by`` column by month or quarter.
+    """
+
+    _omit_when_unset: ClassVar[tuple[str, ...]] = ("filters", "time_bucket")
 
     operation: Literal["aggregate"] = "aggregate"
     group_by: list[str] = Field(default_factory=list, max_length=MAX_GROUP_BY_COLUMNS_CEILING)
     aggregations: list[AggregationSpec] = Field(min_length=1, max_length=MAX_AGGREGATIONS_CEILING)
+    filters: FilterConditions | None = None
+    time_bucket: TimeBucket | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -139,14 +207,18 @@ class AggregateRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class DescribeRequest(BaseModel):
+class DescribeRequest(_OmitsUnsetOptions):
     """Compute descriptive statistics for numeric columns.
 
     columns=None means all numeric columns detected in the profile.
+    ``filters`` (optional, AND) select the rows first.
     """
+
+    _omit_when_unset: ClassVar[tuple[str, ...]] = ("filters",)
 
     operation: Literal["describe"] = "describe"
     columns: list[str] | None = Field(default=None, max_length=MAX_REQUEST_COLUMNS_CEILING)
+    filters: FilterConditions | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -154,16 +226,20 @@ class DescribeRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class CorrelateRequest(BaseModel):
+class CorrelateRequest(_OmitsUnsetOptions):
     """Compute pairwise Pearson correlation for numeric columns.
 
     columns=None means all numeric columns detected in the profile.
     Null values are excluded pair-wise before correlation is computed.
+    ``filters`` (optional, AND) select the rows first.
     """
+
+    _omit_when_unset: ClassVar[tuple[str, ...]] = ("filters",)
 
     operation: Literal["correlate"] = "correlate"
     columns: list[str] | None = Field(default=None, max_length=MAX_CORRELATION_COLUMNS_CEILING)
     method: Literal["pearson"] = "pearson"
+    filters: FilterConditions | None = None
 
 
 # ---------------------------------------------------------------------------

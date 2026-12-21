@@ -12,6 +12,10 @@ dataset source — the ``Dataset`` ORM row or a detached ``DatasetSnapshot``
 (``execute_on_frame``).  ``validate_analysis_request`` runs the same request
 validation without executing anything.
 
+Phase 3 M4.1 extensions run through the same path: optional ``filters`` on
+aggregate/describe/correlate (also applied to correlation's diagnostic
+describe query) and month/quarter ``time_bucket`` on aggregate.
+
 Safety
 ------
 - SQL comes only from the query builder; values are bound as parameters.
@@ -123,7 +127,7 @@ def validate_analysis_request(
     settings = settings or get_settings()
     query = _build_query(request, profile, settings)
     if isinstance(request, CorrelateRequest):
-        build_describe_query(DescribeRequest(columns=query.target_columns), profile)
+        _correlation_diagnostics_query(request, query, profile, settings)
 
 
 def execute_on_frame(
@@ -142,7 +146,7 @@ def execute_on_frame(
     ensure_finite(frame)
     diag_query: BuiltQuery | None = None
     if isinstance(request, CorrelateRequest):
-        diag_query = build_describe_query(DescribeRequest(columns=query.target_columns), profile)
+        diag_query = _correlation_diagnostics_query(request, query, profile, settings)
 
     with _connection(settings) as conn, _deadline(conn, settings) as timed_out:
         try:
@@ -226,14 +230,35 @@ def _build_query(
             max_result_rows=fetch_rows,
             max_group_by_columns=settings.max_group_by_columns,
             max_aggregations=settings.max_aggregations_per_request,
+            max_filter_conditions=settings.max_filter_conditions,
         )
     if isinstance(request, DescribeRequest):
-        return build_describe_query(request, profile)
+        return build_describe_query(
+            request, profile, max_filter_conditions=settings.max_filter_conditions
+        )
     if isinstance(request, CorrelateRequest):
         return build_correlate_query(
-            request, profile, max_correlation_columns=settings.max_correlation_columns
+            request,
+            profile,
+            max_correlation_columns=settings.max_correlation_columns,
+            max_filter_conditions=settings.max_filter_conditions,
         )
     raise QueryBuilderError(f"Unsupported analysis operation: {type(request).__name__}.")
+
+
+def _correlation_diagnostics_query(
+    request: CorrelateRequest, query: BuiltQuery, profile: ProfileSummary, settings: Settings
+) -> BuiltQuery:
+    """The describe query whose ``std`` decides each diagonal cell of the matrix.
+
+    It covers exactly the correlated columns and the same ``filters``, so the
+    diagonal describes the same rows as the pairwise values.
+    """
+    return build_describe_query(
+        DescribeRequest(columns=query.target_columns, filters=request.filters),
+        profile,
+        max_filter_conditions=settings.max_filter_conditions,
+    )
 
 
 # ---------------------------------------------------------------------------

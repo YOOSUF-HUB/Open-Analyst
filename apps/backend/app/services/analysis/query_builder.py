@@ -16,6 +16,10 @@ Security guarantees
 - Sort directions are validated against an explicit frozenset allowlist.
 - contains() values are LIKE-escaped (%, _, backslash) before binding,
   preventing wildcard injection while preserving literal substring semantics.
+- Optional ``filters`` on aggregate/describe/correlate (Phase 3, M4.1) go
+  through the same condition builder as ``filter``: one shared WHERE clause.
+- Time-bucket units are looked up from an explicit allowlist and emitted as
+  constant SQL; the bucket column is validated like any other column.
 
 The generated SQL references the table name `dataset`.  The execution layer
 (M4) registers the in-memory DataFrame under that exact name before running
@@ -25,6 +29,7 @@ the query through DuckDB.
 from __future__ import annotations
 
 import math
+import string
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -32,8 +37,10 @@ from app.schemas.analysis import (
     AggregateRequest,
     CorrelateRequest,
     DescribeRequest,
+    FilterCondition,
     FilterRequest,
     SortRequest,
+    TimeBucket,
 )
 from app.schemas.dataset import ProfileSummary
 from app.services.analysis.exceptions import (
@@ -116,6 +123,13 @@ _FUNCTION_TYPES: dict[str, frozenset[str]] = {
     "MAX": _ALL_LOGICAL_TYPES,
     "COUNT": _ALL_LOGICAL_TYPES,
     "DISTINCT_COUNT": _ALL_LOGICAL_TYPES,
+}
+
+# Time-bucket unit → DuckDB date_trunc part (Phase 3, M4.1).  Emitted as a
+# constant string literal, never taken from the request text.
+_TIME_BUCKET_PARTS: dict[str, str] = {
+    "month": "month",
+    "quarter": "quarter",
 }
 
 # Default request-size limits.  Callers normally pass the values from Settings.
@@ -318,6 +332,16 @@ def _auto_alias(function: str, column: str) -> str:
     return f"{function.lower()}_{column}"
 
 
+# DuckDB matches identifiers ignoring ASCII case only ("R" finds column "r";
+# "é" does not find "É"), so output names are compared under the same rule.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _identifier_key(name: str) -> str:
+    """*name* as DuckDB compares identifiers (ASCII case-insensitive)."""
+    return name.translate(_ASCII_LOWER)
+
+
 def _validate_alias(alias: str) -> None:
     if not alias:
         raise InvalidAliasError("Aggregation alias must not be empty.")
@@ -377,6 +401,73 @@ def _build_condition_fragment(
     return f"{quoted_col} {sql_op}"
 
 
+def _build_where_sql(
+    conditions: list[FilterCondition],
+    column_types: dict[str, str],
+    params: list[str | int | float | bool],
+    max_filter_conditions: int,
+) -> str:
+    """Return ``WHERE c1 AND c2 …`` for *conditions*, appending their values to *params*.
+
+    The single condition builder for ``filter`` and for the optional
+    ``filters`` of aggregate, describe and correlate.
+    """
+    _check_limit(len(conditions), max_filter_conditions, "filter conditions")
+    clauses = [
+        _build_condition_fragment(c.column, c.operator, c.value, column_types, params)
+        for c in conditions
+    ]
+    return "WHERE " + " AND ".join(clauses)
+
+
+def _optional_where_sql(
+    conditions: list[FilterCondition] | None,
+    column_types: dict[str, str],
+    params: list[str | int | float | bool],
+    max_filter_conditions: int,
+) -> str:
+    """`` WHERE …`` (with a leading space) for optional filters, or ``""``."""
+    if conditions is None:
+        return ""
+    return " " + _build_where_sql(conditions, column_types, params, max_filter_conditions)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers — time buckets
+# ---------------------------------------------------------------------------
+
+
+def time_bucket_label(bucket: TimeBucket) -> str:
+    """Output column name for a bucketed group-by column, e.g. ``order_date_month``."""
+    return f"{bucket.column}_{bucket.unit}"
+
+
+def _validate_time_bucket(
+    bucket: TimeBucket, group_by: list[str], column_types: dict[str, str]
+) -> None:
+    if bucket.unit not in _TIME_BUCKET_PARTS:
+        raise QueryBuilderError(
+            f"Invalid time bucket unit: {bucket.unit!r}. "
+            f"Must be one of: {sorted(_TIME_BUCKET_PARTS)!r}"
+        )
+    _validate_column(bucket.column, column_types)
+    if bucket.column not in group_by:
+        raise QueryBuilderError(
+            f"Time bucket column {bucket.column!r} must also be listed in 'group_by'."
+        )
+    if column_types[bucket.column] != "datetime":
+        raise ColumnTypeError(
+            f"Time bucket column '{bucket.column}' has type "
+            f"'{column_types[bucket.column]}', but time buckets require a datetime column."
+        )
+
+
+def _time_bucket_expr(unit: str, quoted_col: str) -> str:
+    """The bucket-start date: ``CAST(date_trunc('<part>', col) AS DATE)``."""
+    part = _TIME_BUCKET_PARTS[unit]
+    return f"CAST(date_trunc('{part}', {quoted_col}) AS DATE)"
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers — aggregation expression
 # ---------------------------------------------------------------------------
@@ -405,23 +496,10 @@ def build_filter_query(
     All condition values are returned as positional parameters — never
     interpolated into the SQL string.
     """
-    _check_limit(len(request.conditions), max_filter_conditions, "filter conditions")
     column_types = _get_column_types(profile)
     params: list[str | int | float | bool] = []
-    clauses: list[str] = []
-
-    for condition in request.conditions:
-        fragment = _build_condition_fragment(
-            condition.column,
-            condition.operator,
-            condition.value,
-            column_types,
-            params,
-        )
-        clauses.append(fragment)
-
-    where_sql = " AND ".join(clauses)
-    sql = f"SELECT * FROM {_TABLE} WHERE {where_sql} LIMIT {max_result_rows}"
+    where_sql = _build_where_sql(request.conditions, column_types, params, max_filter_conditions)
+    sql = f"SELECT * FROM {_TABLE} {where_sql} LIMIT {max_result_rows}"
     return BuiltQuery(sql=sql, parameters=params, is_limited=True)
 
 
@@ -461,14 +539,18 @@ def build_aggregate_query(
     max_result_rows: int = 10_000,
     max_group_by_columns: int = DEFAULT_MAX_GROUP_BY_COLUMNS,
     max_aggregations: int = DEFAULT_MAX_AGGREGATIONS,
+    max_filter_conditions: int = DEFAULT_MAX_FILTER_CONDITIONS,
 ) -> BuiltQuery:
     """Build a GROUP BY / aggregation query from an AggregateRequest.
 
     Generated SQL shape:
-    ``SELECT <group_cols>, <agg_exprs> FROM dataset [GROUP BY <group_cols>] LIMIT N``
+    ``SELECT <group_cols>, <agg_exprs> FROM dataset [WHERE <filters>]
+    [GROUP BY <group_cols> ORDER BY <group_cols>] LIMIT N``
 
     Grouped results are ordered by the group columns so output is
-    deterministic (DuckDB's hash aggregation order is not).
+    deterministic (DuckDB's hash aggregation order is not).  A bucketed
+    column is grouped and ordered by its bucket-start date (chronological)
+    and output as ``<column>_<unit>``.
     """
     _check_limit(len(request.group_by), max_group_by_columns, "group-by columns")
     _check_limit(len(request.aggregations), max_aggregations, "aggregations")
@@ -478,12 +560,26 @@ def build_aggregate_query(
     select_parts: list[str] = []
     group_cols: list[str] = []
     seen_aliases: set[str] = set()
+    # An output name equal to a grouping column would make DuckDB bind
+    # ``ORDER BY <column>`` to that output instead of the column.
+    group_keys = {_identifier_key(c): c for c in request.group_by}
 
     for col in request.group_by:
         _validate_column(col, column_types)
+
+    bucket = request.time_bucket
+    if bucket is not None:
+        _validate_time_bucket(bucket, request.group_by, column_types)
+
+    for col in request.group_by:
         quoted = _quote_identifier(col)
-        group_cols.append(quoted)
-        select_parts.append(quoted)
+        if bucket is not None and col == bucket.column:
+            expr = _time_bucket_expr(bucket.unit, quoted)
+            group_cols.append(expr)
+            select_parts.append(f"{expr} AS {_quote_identifier(time_bucket_label(bucket))}")
+        else:
+            group_cols.append(quoted)
+            select_parts.append(quoted)
 
     for spec in request.aggregations:
         _validate_column(spec.column, column_types)
@@ -513,34 +609,55 @@ def build_aggregate_query(
             )
         seen_aliases.add(alias_key)
 
+        if _identifier_key(alias_key) in group_keys:
+            raise DuplicateAliasError(
+                f"Aggregation alias {alias_key!r} collides with the 'group_by' column "
+                f"{group_keys[_identifier_key(alias_key)]!r} (names are compared ignoring "
+                "case). Provide a different 'alias'."
+            )
+
         quoted_col = _quote_identifier(spec.column)
         quoted_alias = _quote_identifier(alias_key)
         expr = _build_agg_expr(spec.function, quoted_col)
         select_parts.append(f"{expr} AS {quoted_alias}")
 
+    if bucket is not None:
+        label = time_bucket_label(bucket)
+        label_key = _identifier_key(label)
+        taken = {_identifier_key(a) for a in seen_aliases}
+        taken |= {_identifier_key(c) for c in request.group_by if c != bucket.column}
+        if label_key in taken:
+            raise DuplicateAliasError(
+                f"The time bucket output column {label!r} collides with another output "
+                "column. Rename the aggregation alias or choose another grouping."
+            )
+
     select_sql = ", ".join(select_parts)
+    params: list[str | int | float | bool] = []
+    where_sql = _optional_where_sql(request.filters, column_types, params, max_filter_conditions)
 
     if group_cols:
         group_by_sql = ", ".join(group_cols)
         sql = (
-            f"SELECT {select_sql} FROM {_TABLE} GROUP BY {group_by_sql} "
+            f"SELECT {select_sql} FROM {_TABLE}{where_sql} GROUP BY {group_by_sql} "
             f"ORDER BY {group_by_sql} LIMIT {max_result_rows}"
         )
     else:
-        sql = f"SELECT {select_sql} FROM {_TABLE} LIMIT {max_result_rows}"
+        sql = f"SELECT {select_sql} FROM {_TABLE}{where_sql} LIMIT {max_result_rows}"
 
-    return BuiltQuery(sql=sql, parameters=[], is_limited=True)
+    return BuiltQuery(sql=sql, parameters=params, is_limited=True)
 
 
 def build_describe_query(
     request: DescribeRequest,
     profile: ProfileSummary,
+    max_filter_conditions: int = DEFAULT_MAX_FILTER_CONDITIONS,
 ) -> BuiltQuery:
     """Build a single-row descriptive statistics query.
 
     Computes count, mean, median, std, min, max, q1, q3 for each numeric
     column.  When ``request.columns`` is None, all numeric columns in the
-    profile are targeted.
+    profile are targeted.  Optional ``filters`` select the rows first.
 
     Returns one row with one column per statistic per targeted column,
     named ``<col>_<stat>`` (e.g. ``age_mean``).
@@ -562,14 +679,17 @@ def build_describe_query(
             select_parts.append(f"{expr} AS {alias}")
 
     select_sql = ", ".join(select_parts)
-    sql = f"SELECT {select_sql} FROM {_TABLE}"
-    return BuiltQuery(sql=sql, parameters=[], is_limited=False, target_columns=target_cols)
+    params: list[str | int | float | bool] = []
+    where_sql = _optional_where_sql(request.filters, column_types, params, max_filter_conditions)
+    sql = f"SELECT {select_sql} FROM {_TABLE}{where_sql}"
+    return BuiltQuery(sql=sql, parameters=params, is_limited=False, target_columns=target_cols)
 
 
 def build_correlate_query(
     request: CorrelateRequest,
     profile: ProfileSummary,
     max_correlation_columns: int = 50,
+    max_filter_conditions: int = DEFAULT_MAX_FILTER_CONDITIONS,
 ) -> BuiltQuery:
     """Build pairwise Pearson correlation query.
 
@@ -577,7 +697,9 @@ def build_correlate_query(
     of numeric columns.  The result alias is ``<col_a>__<col_b>``.
 
     When ``request.columns`` is None, all numeric columns in the profile
-    are targeted.  At least 2 numeric columns are required.
+    are targeted.  At least 2 numeric columns are required.  Optional
+    ``filters`` select the rows first; the execution layer's diagnostic
+    describe query must use the same filters.
     """
     column_types = _get_column_types(profile)
     target_cols = _resolve_numeric_targets(request.columns, column_types, "correlate")
@@ -606,5 +728,7 @@ def build_correlate_query(
             select_parts.append(f"CORR({quoted_a}, {quoted_b}) AS {alias}")
 
     select_sql = ", ".join(select_parts)
-    sql = f"SELECT {select_sql} FROM {_TABLE}"
-    return BuiltQuery(sql=sql, parameters=[], is_limited=False, target_columns=target_cols)
+    params: list[str | int | float | bool] = []
+    where_sql = _optional_where_sql(request.filters, column_types, params, max_filter_conditions)
+    sql = f"SELECT {select_sql} FROM {_TABLE}{where_sql}"
+    return BuiltQuery(sql=sql, parameters=params, is_limited=False, target_columns=target_cols)

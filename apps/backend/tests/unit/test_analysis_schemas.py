@@ -463,3 +463,60 @@ def test_origin_and_conversation_id_are_required_and_validated():
     assert resp.origin == "assistant" and resp.conversation_id == conversation_id
     with pytest.raises(ValidationError):
         AnalysisRecordResponse(**_make_response(origin="robot"))
+
+
+# ---------------------------------------------------------------------------
+# Stored-parameter serialisation (pinned before Phase 3 M4.1)
+# ---------------------------------------------------------------------------
+# ``parameters`` and plan step arguments are ``model_dump(mode="json")`` of
+# the request.  These are the exact documents Phase 2 stores; requests that
+# do not use the M4.1 options must keep producing them.
+
+PINNED_PARAMETERS = [
+    (
+        {"operation": "filter", "conditions": [{"column": "a", "operator": "is_null"}]},
+        {
+            "operation": "filter",
+            "conditions": [{"column": "a", "operator": "is_null", "value": None}],
+        },
+    ),
+    (
+        {"operation": "sort", "columns": [{"column": "a"}]},
+        {"operation": "sort", "columns": [{"column": "a", "direction": "asc"}]},
+    ),
+    (
+        {"operation": "aggregate", "aggregations": [{"function": "SUM", "column": "a"}]},
+        {
+            "operation": "aggregate",
+            "group_by": [],
+            "aggregations": [{"function": "SUM", "column": "a", "alias": None}],
+        },
+    ),
+    (
+        {
+            "operation": "aggregate",
+            "group_by": ["g"],
+            "aggregations": [{"function": "AVG", "column": "a", "alias": "avg_a"}],
+        },
+        {
+            "operation": "aggregate",
+            "group_by": ["g"],
+            "aggregations": [{"function": "AVG", "column": "a", "alias": "avg_a"}],
+        },
+    ),
+    ({"operation": "describe"}, {"operation": "describe", "columns": None}),
+    ({"operation": "describe", "columns": ["a"]}, {"operation": "describe", "columns": ["a"]}),
+    (
+        {"operation": "correlate"},
+        {"operation": "correlate", "columns": None, "method": "pearson"},
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "stored"), PINNED_PARAMETERS)
+def test_stored_parameters_are_unchanged_for_existing_requests(body, stored):
+    request = _request_adapter.validate_python(body)
+    assert request.model_dump(mode="json") == stored
+    assert request.model_dump() == stored
+    # Round trip: the stored document parses back to the same request.
+    assert _request_adapter.validate_python(stored) == request
