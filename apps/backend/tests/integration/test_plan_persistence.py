@@ -138,7 +138,8 @@ def test_manual_analysis_is_unaffected(client, db, dataset_id) -> None:
     assert response.status_code == 201
     row = db.get(AnalysisRecord, uuid.UUID(response.json()["record_id"]))
     assert (row.origin, row.conversation_id, row.status) == ("manual", None, "completed")
-    assert "origin" not in response.json()  # added to the API in M3.4
+    body = response.json()
+    assert (body["origin"], body["conversation_id"]) == ("manual", None)
 
 
 def test_step_must_match_turn_plan_and_dataset(client, db, turn, submit, dataset_id) -> None:

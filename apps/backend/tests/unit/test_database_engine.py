@@ -164,4 +164,4 @@ def test_handlers_that_use_the_database_are_not_coroutines():
                 walk(getattr(nested, "routes", []))
 
     walk(api_router.routes)
-    assert len(found) == 11  # 6 dataset, 4 analysis, readiness
+    assert len(found) == 16  # 6 dataset, 4 analysis, 5 conversation, readiness

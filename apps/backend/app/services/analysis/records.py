@@ -433,6 +433,8 @@ def list_analyses(
     rows = db.execute(
         select(
             AnalysisRecord.id,
+            AnalysisRecord.origin,
+            AnalysisRecord.conversation_id,
             AnalysisRecord.operation,
             AnalysisRecord.status,
             AnalysisRecord.error_message,
@@ -447,6 +449,8 @@ def list_analyses(
     summaries = [
         AnalysisRecordSummary(
             record_id=row.id,
+            origin=row.origin,
+            conversation_id=row.conversation_id,
             operation=row.operation,
             status=row.status,
             error_message=row.error_message,
@@ -499,6 +503,8 @@ def to_response(record: AnalysisRecord) -> AnalysisRecordResponse:
     return AnalysisRecordResponse(
         record_id=record.id,
         dataset_id=record.dataset_id,
+        origin=record.origin,  # type: ignore[arg-type]
+        conversation_id=record.conversation_id,
         operation=record.operation,  # type: ignore[arg-type]
         parameters=record.parameters,
         status=record.status,  # type: ignore[arg-type]

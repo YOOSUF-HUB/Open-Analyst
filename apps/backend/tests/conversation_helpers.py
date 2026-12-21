@@ -6,11 +6,14 @@ import uuid
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import AnalysisRecord, Conversation, ConversationTurn, ToolInvocation
+from app.schemas.analysis import AnalysisRequest
+from app.services.analysis import records
 from app.services.conversation import plans, store, turns
 from app.services.conversation.content import MessageDraft, TurnInput
 from app.services.conversation.locking import TurnRef
@@ -18,6 +21,7 @@ from app.services.conversation.plans import AnalysisProvenance, PlanDraft
 from app.services.conversation.turns import TurnResult, TurnSubmission
 from app.services.conversation.views import PlanView
 from app.services.ownership import OwnerContext, resolve_owner
+from app.services.storage.base import StorageBackend
 
 SETTINGS = Settings(_env_file=None)
 OWNER = resolve_owner()
@@ -95,6 +99,24 @@ def save_plan(db: Session, turn: TurnRef, *requests: dict) -> PlanView:
 
 def provenance(turn: TurnRef, plan: PlanView, step: int = 1) -> AnalysisProvenance:
     return AnalysisProvenance(turn, plan.steps[step - 1].id)
+
+
+def assistant_record(
+    db: Session, dataset_id: uuid.UUID, conversation_id: uuid.UUID, storage: StorageBackend
+) -> uuid.UUID:
+    """Run one finished assistant turn with one completed step; return its record id."""
+    turn = start(db, conversation_id)
+    plan = save_plan(db, turn, DESCRIBE)
+    record = records.submit_analysis(
+        db,
+        dataset_id,
+        TypeAdapter(AnalysisRequest).validate_python(DESCRIBE),
+        storage=storage,
+        settings=SETTINGS,
+        provenance=provenance(turn, plan),
+    )
+    finalise(db, turn)
+    return record.record_id
 
 
 def expire_lease(db: Session, turn: TurnRef) -> None:

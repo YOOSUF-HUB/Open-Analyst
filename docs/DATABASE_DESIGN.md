@@ -148,7 +148,7 @@ Models: `app/models/conversation.py` and `app/models/llm_usage.py`. The full
 specification is [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md); the
 reasoning is in
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md). The
-services (M3.3) needed no schema change. The API arrives in M3.4.
+services (M3.3) and the conversation API (M3.4) needed no schema change.
 
 **Who writes what:**
 

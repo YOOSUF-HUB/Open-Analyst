@@ -287,6 +287,8 @@ def _make_response(**kwargs) -> dict:
     base = {
         "record_id": uuid.uuid4(),
         "dataset_id": uuid.uuid4(),
+        "origin": "manual",
+        "conversation_id": None,
         "operation": "describe",
         "parameters": {"operation": "describe", "columns": None},
         "result": None,
@@ -353,6 +355,8 @@ def test_analysis_list_response_valid():
     dataset_id = uuid.uuid4()
     summary = AnalysisRecordSummary(
         record_id=uuid.uuid4(),
+        origin="manual",
+        conversation_id=None,
         operation="describe",
         status="completed",
         created_at=datetime.now(tz=UTC),
@@ -445,3 +449,17 @@ def test_settings_cannot_exceed_schema_ceilings(field, too_high):
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: too_high})
+
+
+def test_origin_and_conversation_id_are_required_and_validated():
+    # Both fields are always present in responses: neither has a default.
+    for model in (AnalysisRecordResponse, AnalysisRecordSummary):
+        assert model.model_fields["origin"].is_required()
+        assert model.model_fields["conversation_id"].is_required()
+    conversation_id = uuid.uuid4()
+    resp = AnalysisRecordResponse(
+        **_make_response(origin="assistant", conversation_id=conversation_id)
+    )
+    assert resp.origin == "assistant" and resp.conversation_id == conversation_id
+    with pytest.raises(ValidationError):
+        AnalysisRecordResponse(**_make_response(origin="robot"))

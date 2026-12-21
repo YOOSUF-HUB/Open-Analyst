@@ -531,6 +531,8 @@ def test_list_newest_first_with_summaries(client: TestClient, dataset_id: uuid.U
     for entry in body["records"]:
         assert set(entry) == {
             "record_id",
+            "origin",
+            "conversation_id",
             "operation",
             "status",
             "error_message",
@@ -748,3 +750,44 @@ def test_openapi_documents_analysis_routes(client: TestClient) -> None:
     post = paths["/api/v1/datasets/{dataset_id}/analyses"]["post"]
     assert "201" in post["responses"]
     assert "AnalysisResult" in spec["components"]["schemas"]
+
+
+# ---------------------------------------------------------------------------
+# Provenance fields (Phase 3, M3.4): origin and conversation_id
+# ---------------------------------------------------------------------------
+
+
+def test_manual_analysis_reports_manual_origin(client: TestClient) -> None:
+    dataset_id = _upload(client)
+    created = _submit(client, dataset_id, {"operation": "describe"}).json()
+    assert (created["origin"], created["conversation_id"]) == ("manual", None)
+    fetched = client.get(f"/api/v1/analyses/{created['record_id']}").json()
+    assert (fetched["origin"], fetched["conversation_id"]) == ("manual", None)
+    listed = client.get(f"/api/v1/datasets/{dataset_id}/analyses").json()["records"]
+    assert [(r["origin"], r["conversation_id"]) for r in listed] == [("manual", None)]
+
+
+def test_assistant_analysis_reports_its_conversation(
+    client: TestClient, db_session: Session, tmp_upload_dir
+) -> None:
+    from app.services.storage.local import LocalStorage
+    from tests.conversation_helpers import assistant_record, new_conversation
+
+    dataset_id = _upload(client)
+    manual = _submit(client, dataset_id, {"operation": "describe"}).json()["record_id"]
+    conversation_id = new_conversation(db_session, dataset_id)
+    record_id = assistant_record(
+        db_session, dataset_id, conversation_id, LocalStorage(tmp_upload_dir)
+    )
+
+    fetched = client.get(f"/api/v1/analyses/{record_id}").json()
+    assert fetched["origin"] == "assistant"
+    assert fetched["conversation_id"] == str(conversation_id)
+    listed = {
+        r["record_id"]: (r["origin"], r["conversation_id"])
+        for r in client.get(f"/api/v1/datasets/{dataset_id}/analyses").json()["records"]
+    }
+    assert listed == {
+        str(record_id): ("assistant", str(conversation_id)),
+        manual: ("manual", None),
+    }

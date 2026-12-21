@@ -98,14 +98,17 @@ apps/backend/app/
 ├── config.py         # Pydantic settings (all env vars)
 ├── database.py       # Engine, session factory, Base, health check
 ├── logging_config.py # Structured stdout logging
-├── exceptions.py     # Global exception handler
+├── exceptions.py     # Global handlers: 500, pool timeout (503), running turn (409)
 ├── api/
 │   └── v1/
 │       ├── router.py         # Aggregates all v1 routers
+│       ├── dependencies.py   # get_owner: the request's OwnerContext (Phase 3 M3.4)
 │       └── routes/
 │           ├── health.py     # /api/v1/health, /api/v1/health/ready
 │           ├── datasets.py   # Phase 1 upload, profile, preview, delete
-│           └── analyses.py   # Phase 2 analysis submit/list/get/delete
+│           ├── analyses.py   # Phase 2 analysis submit/list/get/delete
+│           ├── assistant.py  # Phase 3 M2 assistant status
+│           └── conversations.py  # Phase 3 M3.4 conversation create/list/get/delete, messages
 ├── models/           # SQLAlchemy ORM models (Dataset, AnalysisRecord) + types.py (UTCDateTime)
 ├── schemas/          # Pydantic request/response models
 ├── utils/            # Shared helpers (timestamps.to_utc)
@@ -186,8 +189,9 @@ migrations; the main suite uses in-memory SQLite.
 
 **Conversation persistence (M3.3).** `app/services/conversation` is the only
 code that writes the conversation tables. The services take a session and an
-`OwnerContext`, use short transactions and return plain views. No route calls
-them yet. The rules that keep them correct:
+`OwnerContext`, use short transactions and return plain views. Since M3.4 the
+conversation routes call them; the turn runner (M5) is the next caller. The
+rules that keep them correct:
 
 - **One lock order:** dataset → conversation → turn → analysis records → plan →
   invocations. Every multi-table transaction starts with `lock_conversation`.
@@ -226,7 +230,7 @@ gets `503` with `Retry-After`.
 
 ---
 
-## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database and persistence services in M3.2–M3.3)
+## AI Orchestration Architecture (Phase 3 — designed in M1; provider layer implemented in M2; database and persistence services in M3.2–M3.3; conversation API in M3.4)
 
 Full design: [phases/PHASE_03.md](phases/PHASE_03.md). Approved decisions
 (Q1–Q20), alternatives and remaining open items:
@@ -237,9 +241,32 @@ Implemented so far: the provider layer `app/services/llm` (M2: protocol,
 environment credential resolver, Groq through one OpenAI-compatible adapter,
 structured output with one repair, retries and timeouts, typed errors,
 `FakeProvider`), `GET /api/v1/assistant/status`, and the persistence services
-with the token budget stored in PostgreSQL (M3.3). The provider is disabled by
-default (`LLM_PROVIDER=disabled`) and nothing calls it yet. Everything else in
-this section (conversation API, graph, tools, verification) is not implemented.
+with the token budget stored in PostgreSQL (M3.3), and the conversation API
+(M3.4: create, list, get and delete conversations, read their messages). The
+provider is disabled by default (`LLM_PROVIDER=disabled`) and nothing calls it
+yet. Everything else in this section (sending messages, the graph, tools,
+verification) is not implemented.
+
+**Conversation API (M3.4) — decisions and deviations:**
+
+- **Provider-independent.** The five conversation endpoints never create a
+  provider, call an LLM or write token usage, so they work while the provider
+  is disabled or misconfigured (M3.1-D11). Tests block every provider and
+  ledger constructor to prove it.
+- **Owner as a dependency.** Handlers take the owner from
+  `api/v1/dependencies.get_owner`, so Phase 7 changes only the resolver, and
+  tests act as another owner by overriding it. Missing and inaccessible
+  conversations return the same 404.
+- **409 with the turn.** `TurnInProgressError` is mapped once, in
+  `app/exceptions.py`, to `409 {"detail": ..., "turn_id": ...}`; `detail`
+  stays a string as in every other error.
+- **Deviation from the M3.1 plan:** the frontend types for the new analysis
+  fields (`origin`, `conversation_id`) are not updated in M3.4. They move to
+  the frontend conversation milestone (M6). The fields are additive, so the
+  current frontend is unaffected.
+- **Scope kept narrow:** sending messages, turn status, cancellation and plans
+  stay in M5. Accepting a turn without the runner would leave it blocking the
+  conversation until its lease expired.
 
 LLMs interpret, plan and explain. Every number comes from the deterministic
 engine (Phase 2, extended in Phase 3 M4) and is checked by code before it is

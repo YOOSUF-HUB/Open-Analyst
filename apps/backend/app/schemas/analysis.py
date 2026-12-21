@@ -215,6 +215,7 @@ class AnalysisResult(BaseModel):
 
 AnalysisOperation = Literal["filter", "sort", "aggregate", "describe", "correlate"]
 AnalysisRecordStatus = Literal["pending", "running", "completed", "failed"]
+AnalysisOriginValue = Literal["manual", "assistant"]
 
 
 class AnalysisRecordResponse(BaseModel):
@@ -222,12 +223,15 @@ class AnalysisRecordResponse(BaseModel):
 
     ``result`` is the engine's ``AnalysisResult`` for a completed analysis and
     ``null`` while running or after a failure (see ``error_message``).
-    ``parameters`` is the validated request exactly as stored.  Timestamps
-    are always serialised in UTC (``+00:00``), the same instant as stored.
+    ``parameters`` is the validated request exactly as stored.  ``origin`` is
+    ``assistant`` exactly when ``conversation_id`` is set.  Timestamps are
+    always serialised in UTC with a ``Z`` suffix, the same instant as stored.
     """
 
     record_id: uuid.UUID
     dataset_id: uuid.UUID
+    origin: AnalysisOriginValue
+    conversation_id: uuid.UUID | None
     operation: AnalysisOperation
     parameters: dict
     status: AnalysisRecordStatus
@@ -245,10 +249,12 @@ class AnalysisRecordResponse(BaseModel):
 class AnalysisRecordSummary(BaseModel):
     """List-view representation: no result rows or request parameters.
 
-    Timestamps are always serialised in UTC (``+00:00``).
+    Timestamps are always serialised in UTC with a ``Z`` suffix.
     """
 
     record_id: uuid.UUID
+    origin: AnalysisOriginValue
+    conversation_id: uuid.UUID | None
     operation: AnalysisOperation
     status: AnalysisRecordStatus
     error_message: str | None = None

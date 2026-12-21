@@ -4,7 +4,8 @@
 
 - **Base URL:** `/api/v1`
 - **Content-Type:** `application/json`
-- **Timestamps:** ISO 8601 with UTC timezone (`2024-01-01T12:00:00+00:00`)
+- **Timestamps:** ISO 8601 in UTC. Analysis and conversation responses use a
+  `Z` suffix (`2024-01-01T12:00:00Z`); the health endpoints write `+00:00`.
 - **Errors:** Standard FastAPI/Pydantic error format with `detail` field
 
 ### Error Response Shape
@@ -130,7 +131,8 @@ Get a preview of dataset rows (default 100, max 500 via `?limit=`).
 
 ### DELETE /api/v1/datasets/{id}
 
-Delete a dataset and its stored file. Cascades to all analysis records.
+Delete a dataset and its stored file. Cascades to all its analysis records and
+all its conversations (with their turns, messages, plans and audit rows).
 
 ---
 
@@ -190,7 +192,8 @@ Configured limits (`MAX_*` settings) may be lower; exceeding those → 400.
 
 ```json
 {
-  "record_id": "8c1e…", "dataset_id": "3f2a…", "operation": "aggregate",
+  "record_id": "8c1e…", "dataset_id": "3f2a…",
+  "origin": "manual", "conversation_id": null, "operation": "aggregate",
   "parameters": { "operation": "aggregate", "group_by": ["region"],
                   "aggregations": [ { "function": "SUM", "column": "revenue", "alias": "total" } ] },
   "status": "completed",
@@ -212,6 +215,11 @@ Configured limits (`MAX_*` settings) may be lower; exceeding those → 400.
 ```
 
 `parameters` is the validated request with defaults filled in.
+
+`origin` is `manual` for analyses submitted through this endpoint and
+`assistant` for analyses run by the conversational assistant; `conversation_id`
+is the assistant conversation that ran it, and `null` exactly when `origin` is
+`manual` (both added in Phase 3 M3.4, in the detail and list responses).
 
 All analysis timestamps (`created_at`, `updated_at`, `completed_at`, here and in
 the list summaries) are serialised in UTC with a `Z` suffix — the same instant
@@ -272,7 +280,8 @@ Unknown dataset → 404.  Entries omit `result` and `parameters`.
 {
   "dataset_id": "3f2a…", "total": 37, "limit": 50, "offset": 0,
   "records": [
-    { "record_id": "8c1e…", "operation": "aggregate", "status": "completed",
+    { "record_id": "8c1e…", "origin": "manual", "conversation_id": null,
+      "operation": "aggregate", "status": "completed",
       "error_message": null,
       "created_at": "2026-12-05T10:00:00.123456Z",
       "completed_at": "2026-12-05T10:00:00.139Z" }
@@ -298,21 +307,19 @@ deletes all of its analysis records (database `ON DELETE CASCADE`).
 
 ## Phase 3 Endpoints
 
-Conversational analysis (LLM-backed). Only `GET /assistant/status` (M2) is
-implemented; the conversation endpoints are planned. They replace the earlier
-`/sessions` proposal. The full design, including
-request and response shapes and error semantics, is in
+Conversational analysis (LLM-backed). The assistant status (M2) and the
+conversation endpoints (M3.4) are implemented; sending messages, turns and
+plans arrive with the turn runner in M5. The full design is in
 [phases/PHASE_03.md §12](phases/PHASE_03.md#12-api-design-planned-implemented-in-m2-m3-and-m5).
-This section is updated with the final contracts as each milestone lands.
 
 | Method | Path | Purpose | Milestone |
 |---|---|---|---|
-| GET | `/api/v1/assistant/status` | **Implemented (M2).** Whether the assistant is configured (see below) | M2 |
-| POST | `/api/v1/datasets/{dataset_id}/conversations` | Create a conversation for a profiled dataset | M3 |
-| GET | `/api/v1/datasets/{dataset_id}/conversations` | List a dataset's conversations | M3 |
-| GET | `/api/v1/conversations/{conversation_id}` | Conversation state, including the active turn | M3 |
-| DELETE | `/api/v1/conversations/{conversation_id}` | Delete a conversation and its assistant analyses | M3 |
-| GET | `/api/v1/conversations/{conversation_id}/messages` | Message history | M3 |
+| GET | `/api/v1/assistant/status` | **Implemented.** Whether the assistant is configured | M2 |
+| POST | `/api/v1/datasets/{dataset_id}/conversations` | **Implemented.** Create a conversation for a profiled dataset | M3.4 |
+| GET | `/api/v1/datasets/{dataset_id}/conversations` | **Implemented.** List a dataset's conversations | M3.4 |
+| GET | `/api/v1/conversations/{conversation_id}` | **Implemented.** One conversation, including the active turn | M3.4 |
+| DELETE | `/api/v1/conversations/{conversation_id}` | **Implemented.** Delete a conversation and its assistant analyses | M3.4 |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | **Implemented.** Message history | M3.4 |
 | POST | `/api/v1/conversations/{conversation_id}/messages` | Send a message; runs one synchronous turn (`client_message_id` for idempotency) | M5 |
 | POST | `/api/v1/conversations/{conversation_id}/clarifications/{clarification_id}/answers` | Answer clarification questions | M5 |
 | GET | `/api/v1/conversations/{conversation_id}/turns/{turn_id}` | Turn status, progress and plan (polled while a turn runs) | M5 |
@@ -347,15 +354,148 @@ provider and never returns secrets.
 | `detail` | When `misconfigured`, a safe explanation naming the missing settings (e.g. `"GROQ_API_KEY is not set."`); otherwise `null` |
 
 Always 200. When the assistant is not `ready`, only submitting a message or
-clarification answers (M5) returns 503. The other conversation endpoints do not
+clarification answers (M5) returns 503. The conversation endpoints below do not
 need the provider and keep working.
 
-**Planned changes to existing endpoints:**
+### Conversation endpoints (M3.4)
 
-- **M3:** analysis responses gain `origin` (`manual` | `assistant`) and
-  `conversation_id` (additive).
-- **M4:** `aggregate`, `describe` and `correlate` requests accept optional
-  `filters`, and `aggregate` accepts `time_bucket` (`month` | `quarter`) for a
-  datetime group-by column (additive).
+Common rules:
+
+- **No provider needed.** All five work with `LLM_PROVIDER=disabled` or a
+  misconfigured provider. They never create a provider, call an LLM or write
+  token usage.
+- **Ownership.** Until Phase 7 every request acts for one fixed local guest
+  (the application is private). Ownership is still checked on every request:
+  a conversation that does not exist and one that belongs to another owner
+  return the same `404 {"detail": "Conversation <id> not found."}`, and other
+  owners' conversations are never listed or counted. Dataset access is checked
+  separately.
+- Path ids are UUIDs; a malformed id returns 422. Invalid `limit`, `offset` or
+  `after_seq` values return 422.
+- Timestamps are UTC with a `Z` suffix.
+- Responses never contain the conversation's internal state, turn leases,
+  owner ids, request fingerprints or client message ids, or the provider and
+  model.
+- Any of them can return `503` with `Retry-After: 5` when no database
+  connection is free.
+
+**`ConversationResponse`**
+
+```json
+{
+  "conversation_id": "5b0e…", "dataset_id": "3f2a…",
+  "title": "What drives revenue?",
+  "status": "processing",
+  "created_at": "2026-12-21T09:00:00.123456Z",
+  "updated_at": "2026-12-21T09:01:00.5Z",
+  "last_message_at": "2026-12-21T09:01:00.5Z",
+  "message_count": 3,
+  "active_turn": {
+    "turn_id": "9a41…", "turn_no": 2, "status": "running",
+    "cancel_requested": false, "steps_total": 2, "steps_completed": 1,
+    "created_at": "2026-12-21T09:01:00.5Z", "started_at": "2026-12-21T09:01:00.5Z"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `title` | The first user message, shortened to 200 characters; `null` until then. It cannot be set |
+| `status` | `idle` · `awaiting_clarification` · `processing` (a turn is active) |
+| `message_count` | Number of messages, which is also the highest `seq` |
+| `active_turn` | The turn being processed (`pending` or `running`), or `null` |
+
+The list returns `ConversationSummaryResponse` entries: the same fields without
+`message_count` and `active_turn`.
+
+#### POST /api/v1/datasets/{dataset_id}/conversations
+
+Creates an empty conversation. No request body is read. Not idempotent: each
+call creates a new conversation.
+
+**Response 201:** `ConversationResponse` (`status: "idle"`, `message_count: 0`,
+`active_turn: null`), header `Location: /api/v1/conversations/{conversation_id}`.
+
+| Status | When |
+|---|---|
+| 404 | Dataset does not exist (`Dataset <id> not found.`) |
+| 400 | Dataset not ready (not profiled, or a sheet still has to be selected) |
+| 422 | Dataset's stored profile invalid, or file type not analysable; malformed id |
+
+#### GET /api/v1/datasets/{dataset_id}/conversations
+
+Query: `limit` 1–200 (default 50), `offset` ≥ 0 (default 0). Newest first
+(`created_at DESC`, then id). This read never changes anything: a turn whose
+process died is shown as no longer processing.
+
+```json
+{ "dataset_id": "3f2a…", "total": 4, "limit": 50, "offset": 0,
+  "conversations": [ { "conversation_id": "5b0e…", "dataset_id": "3f2a…",
+      "title": "What drives revenue?", "status": "idle",
+      "created_at": "…Z", "updated_at": "…Z", "last_message_at": "…Z" } ] }
+```
+
+Unknown dataset → 404.
+
+#### GET /api/v1/conversations/{conversation_id}
+
+**Response 200:** `ConversationResponse`. If the active turn's lease has
+expired (its process died), the turn is first ended as `failed`
+(`interrupted`), or `cancelled` if cancellation had been requested, its open
+work is closed and a notice message is added; the response then shows the
+conversation as usable again. Unknown or another owner's conversation → 404.
+
+#### DELETE /api/v1/conversations/{conversation_id}
+
+Deletes the conversation with its turns, messages, plans, tool invocations,
+LLM call audit rows and **assistant** analysis records. Manual analysis records
+and the daily token usage are kept.
+
+**Response 200:** `{ "message": "Conversation deleted.", "conversation_id": "…" }`
+
+| Status | When |
+|---|---|
+| 404 | Unknown or another owner's conversation (also when deleted already) |
+| 409 | A turn is still running. Body: `{"detail": "Another request is still being processed in this conversation.", "turn_id": "<uuid>"}`. A turn whose lease has expired does not block deletion |
+
+#### GET /api/v1/conversations/{conversation_id}/messages
+
+Query: `after_seq` 0–2147483647 (default 0), `limit` 1–200 (default 50).
+Returns messages with `seq > after_seq` in ascending `seq` order. `seq` runs
+1, 2, 3, … without gaps, so paging with `next_after_seq` never skips or repeats
+a message, even while new messages are added.
+
+```json
+{ "conversation_id": "5b0e…",
+  "messages": [
+    { "message_id": "…", "turn_id": "9a41…", "seq": 1, "role": "user",
+      "kind": "text", "content": "What drives revenue?", "payload": null,
+      "created_at": "…Z" },
+    { "message_id": "…", "turn_id": "9a41…", "seq": 2, "role": "assistant",
+      "kind": "notice", "content": "This request was interrupted before it finished. Please send it again.",
+      "payload": { "code": "interrupted" }, "created_at": "…Z" } ],
+  "has_more": false,
+  "next_after_seq": 2 }
+```
+
+| Field | Meaning |
+|---|---|
+| `role` | `user` · `assistant` |
+| `kind` | `text` · `clarification_request` · `clarification_answer` · `plan` · `findings` · `notice` · `error` |
+| `payload` | Structured part used to redraw the message, or `null`. Its shape per kind is defined with the turn runner (M5) |
+| `has_more` | More messages follow this page |
+| `next_after_seq` | The last `seq` on this page, to pass as `after_seq`; `null` for an empty page |
+
+Unknown or another owner's conversation → 404.
+
+**Changes to existing endpoints:**
+
+- **M3.4 (implemented):** analysis detail and list responses include `origin`
+  and `conversation_id` (additive; see Phase 2 above).
+- **M4 (planned):** `aggregate`, `describe` and `correlate` requests accept
+  optional `filters`, and `aggregate` accepts `time_bucket` (`month` |
+  `quarter`) for a datetime group-by column (additive).
 
 Assistant results are read through the existing `GET /api/v1/analyses/{analysis_id}`.
+Until Phase 7 the analysis endpoints show assistant records without a
+conversation ownership check (the application is private).

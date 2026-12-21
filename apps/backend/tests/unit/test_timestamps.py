@@ -106,6 +106,8 @@ def _response(**overrides) -> AnalysisRecordResponse:
     fields = {
         "record_id": uuid.uuid4(),
         "dataset_id": uuid.uuid4(),
+        "origin": "manual",
+        "conversation_id": None,
         "operation": "describe",
         "parameters": {"operation": "describe"},
         "status": "completed",
@@ -141,6 +143,8 @@ def test_record_response_none_completed_at() -> None:
 def test_summary_json_timestamps_are_utc() -> None:
     summary = AnalysisRecordSummary(
         record_id=uuid.uuid4(),
+        origin="manual",
+        conversation_id=None,
         operation="sort",
         status="completed",
         created_at=datetime(2026, 1, 14, 20, 30, tzinfo=PACIFIC),

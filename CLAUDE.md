@@ -80,6 +80,7 @@ open-analyst/
 - `exceptions.py` — Global exception handlers
 - `api/v1/router.py` — API v1 router aggregation
 - `api/v1/routes/` — Individual route modules
+- `api/v1/dependencies.py` — Shared dependencies (`get_owner`)
 - `models/` — SQLAlchemy ORM models (`Dataset`, `AnalysisRecord`, conversation and LLM usage tables, `UTCDateTime` type)
 - `schemas/` — Pydantic request/response models
 - `services/` — ingestion, profiling, storage, analysis (DuckDB engine, records), llm (provider layer, token budget), conversation (persistence), `ownership.py`
@@ -246,9 +247,10 @@ docker compose down -v
   (Q1–Q20). Implement milestones in order, one at a time, and only after the
   previous milestone is approved.
 - M3.1 (database design, approved; provenance keys corrected) is in
-  `docs/PHASE_03_M3_1_DESIGN.md`. M3.2 (database foundation) and M3.3
-  (persistence services) are implemented. Next is M3.4 (conversation API). Do
-  not start it without approval.
+  `docs/PHASE_03_M3_1_DESIGN.md`. M3.2 (database foundation), M3.3
+  (persistence services) and M3.4 (conversation API) are implemented. Next is
+  M4 (engine extensions, dataset context, tools). Do not start it without
+  approval.
 - Handlers that use the database must be plain `def`, never `async def`: the
   connection pool is shared, and waiting for it must not block the event loop.
 - Transactions that change more than one conversation table use the helpers in
@@ -262,7 +264,12 @@ docker compose down -v
   PostgreSQL composite keys. SQLite cannot enforce it fully, so test it in
   `tests/postgres` (M3.1 design §3.9).
 - The application stays private until Phase 7. One fixed `LOCAL_GUEST_ID` owns
-  all conversations until then, but ownership checks stay in place.
+  all conversations until then, but ownership checks stay in place. Routes take
+  the owner from `Depends(get_owner)` and return the same 404 for missing and
+  inaccessible conversations.
+- Conversation endpoints that do not need inference must never create a
+  provider or write token usage; only sending messages and clarification
+  answers (M5) check the provider.
 - Key rules: Groq via the OpenAI Python SDK (`LLM_PROVIDER`, `GROQ_API_KEY`,
   `GROQ_MODEL`; no hard-coded model ids); scripted fake provider in tests and
   CI (no network LLM calls); application-owned tables (no LangGraph
@@ -282,15 +289,21 @@ docker compose down -v
 - Conversation and LLM usage tables, `analysis_records.origin` and
   `conversation_id` (models and one migration)
 
-**Implemented (Phase 3 M3.3 — persistence services; not called by any route yet):**
+**Implemented (Phase 3 M3.3 — persistence services):**
 - `services/ownership.py` and `services/conversation`: conversations, messages,
   turn lifecycle with recovery, plans and steps, LLM call audit
 - `submit_analysis(..., provenance=...)` for assistant analyses
 - Token budget stored in PostgreSQL (`services/llm/ledger.py`)
 
+**Implemented (Phase 3 M3.4 — conversation API; works with the provider disabled):**
+- `POST`/`GET /datasets/{id}/conversations`, `GET`/`DELETE /conversations/{id}`,
+  `GET /conversations/{id}/messages` (`routes/conversations.py`,
+  `schemas/conversation.py`); 409 `{detail, turn_id}` while a turn runs
+- `origin` and `conversation_id` in analysis responses (frontend types follow in M6)
+
 **NOT implemented yet — do not add prematurely:**
 - Natural-language analysis: nothing calls the provider yet (Phase 3, M5)
-- Conversation CRUD API (Phase 3, M3.4)
+- Sending messages, turn status, cancellation and plan endpoints (Phase 3, M5)
 - LangGraph workflows and turn processing (Phase 3, M5)
 - Background job infrastructure (no Redis/Celery)
 - Authentication, guest sessions and BYOK (Phase 7)
