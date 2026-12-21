@@ -131,6 +131,31 @@ def test_exhausted_pool_returns_503_and_recovers(client: TestClient, app_engine:
     assert client.get(f"/api/v1/datasets/{dataset_id}").status_code == 200
 
 
+def test_conversation_endpoints_return_503_when_the_pool_is_exhausted(
+    client: TestClient, app_engine: Engine
+) -> None:
+    dataset_id = _upload(client).json()["dataset_id"]
+    created = client.post(f"/api/v1/datasets/{dataset_id}/conversations")
+    conversation_id = created.json()["conversation_id"]
+    calls = (
+        ("POST", f"/api/v1/datasets/{dataset_id}/conversations"),
+        ("GET", f"/api/v1/datasets/{dataset_id}/conversations"),
+        ("GET", f"/api/v1/conversations/{conversation_id}"),
+        ("GET", f"/api/v1/conversations/{conversation_id}/messages"),
+        ("DELETE", f"/api/v1/conversations/{conversation_id}"),
+    )
+    with _hold_all(app_engine):
+        for method, path in calls:
+            response = client.request(method, path)
+            assert response.status_code == 503, (method, path)
+            assert response.headers["Retry-After"] == "5"
+            assert response.json() == {"detail": "The server is busy. Please retry shortly."}
+    # Nothing was changed while the pool was exhausted, and it recovers.
+    listed = client.get(f"/api/v1/datasets/{dataset_id}/conversations").json()
+    assert [c["conversation_id"] for c in listed["conversations"]] == [conversation_id]
+    assert client.delete(f"/api/v1/conversations/{conversation_id}").status_code == 200
+
+
 def test_waiting_dataset_request_does_not_block_the_event_loop(
     client: TestClient, app_engine: Engine
 ) -> None:

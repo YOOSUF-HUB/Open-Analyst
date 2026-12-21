@@ -16,10 +16,13 @@
 > - **M3.2** (database foundation) is implemented: shared engine and pool,
 >   `def` handlers, the §7.2 tables and their migration.
 > - **M3.3** (persistence services) is implemented: conversations, turns, plans,
->   provenance, the LLM call audit and the stored token budget. Nothing calls
->   the conversation services yet.
-> - **Not implemented yet (M3.4–M7):** conversation API, dataset context, tools,
->   findings verification, LangGraph and the Assistant tab.
+>   provenance, the LLM call audit and the stored token budget.
+> - **M3.4** (conversation API) is implemented: create, list, get and delete
+>   conversations and read their messages, all without the provider; analysis
+>   responses include `origin` and `conversation_id` (§12).
+> - **Not implemented yet (M4–M7):** sending messages, turn status,
+>   cancellation and plan endpoints, dataset context, tools, findings
+>   verification, LangGraph and the Assistant tab.
 > - Open items are in the decisions file §5. None affects the M3 schema.
 >
 > This file replaces the earlier "Phase 3 — Analytical Engine" draft, which
@@ -169,10 +172,11 @@ Layering rules (enforced by import direction and by tests):
 
 ```
 apps/backend/app/
-├── api/v1/routes/conversations.py      # M3 (CRUD/read), M5 (turns, cancel)
+├── api/v1/dependencies.py              # M3.4: get_owner (the request's OwnerContext)
+├── api/v1/routes/conversations.py      # M3.4 (create, list, get, delete, messages), M5 (turns, cancel)
 ├── models/conversation.py              # M3: Conversation, ConversationTurn, ConversationMessage,
 │                                       #     AnalysisPlanRecord, ToolInvocation, LLMCall, LLMUsageDaily
-├── schemas/conversation.py             # M3/M5: API request/response models
+├── schemas/conversation.py             # M3.4 responses; M5 request models
 ├── schemas/agent.py                    # M4: IntentAssessment, ClarificationRequest,
 │                                       #     AnalysisPlan, StepEvidence, Findings, EvidenceRef
 └── services/
@@ -1222,6 +1226,12 @@ The final message is assembled by code (`compose_answer`):
 
 ## 12. API Design (planned; implemented in M2, M3 and M5)
 
+> **Implemented so far:** `GET /assistant/status` (M2) and the five
+> conversation endpoints marked M3.4 below. The final contracts are in
+> [API_SPECIFICATION.md](../API_SPECIFICATION.md). In M3.4 the conversation
+> response has no pending clarification or last-plan summary; they arrive with
+> the turn runner in M5.
+
 Conventions match Phase 2:
 
 - create and list are nested under the dataset; get and delete use a flat
@@ -1238,11 +1248,11 @@ Conventions match Phase 2:
 | Method | Path | Success | Milestone |
 |---|---|---|---|
 | GET | `/api/v1/assistant/status` | 200 `{enabled, status: disabled\|ready\|misconfigured, provider, model, structured_mode, detail}` (no secrets; `detail` names missing settings) | M2 (implemented) |
-| POST | `/api/v1/datasets/{dataset_id}/conversations` | 201 `ConversationResponse` + `Location` | M3 |
-| GET | `/api/v1/datasets/{dataset_id}/conversations?limit&offset` | 200 `ConversationListResponse` (newest first) | M3 |
-| GET | `/api/v1/conversations/{conversation_id}` | 200 `ConversationResponse` (status, pending clarification, `active_turn`, last plan summary) | M3 |
-| DELETE | `/api/v1/conversations/{conversation_id}` | 200 `{message, conversation_id}`; 409 while a live turn runs | M3 |
-| GET | `/api/v1/conversations/{conversation_id}/messages?after_seq&limit` | 200 `MessageListResponse` | M3 |
+| POST | `/api/v1/datasets/{dataset_id}/conversations` | 201 `ConversationResponse` + `Location` | M3.4 (implemented) |
+| GET | `/api/v1/datasets/{dataset_id}/conversations?limit&offset` | 200 `ConversationListResponse` (newest first) | M3.4 (implemented) |
+| GET | `/api/v1/conversations/{conversation_id}` | 200 `ConversationResponse` (status, `active_turn`, message count; pending clarification and last plan summary in M5) | M3.4 (implemented) |
+| DELETE | `/api/v1/conversations/{conversation_id}` | 200 `{message, conversation_id}`; 409 `{detail, turn_id}` while a live turn runs | M3.4 (implemented) |
+| GET | `/api/v1/conversations/{conversation_id}/messages?after_seq&limit` | 200 `MessageListResponse` (`has_more`, `next_after_seq`) | M3.4 (implemented) |
 | POST | `/api/v1/conversations/{conversation_id}/messages` | 200 `TurnResponse` | M5 |
 | POST | `/api/v1/conversations/{conversation_id}/clarifications/{clarification_id}/answers` | 200 `TurnResponse` | M5 |
 | GET | `/api/v1/conversations/{conversation_id}/turns/{turn_id}` | 200 `TurnStatusResponse` (status, `current_node`, step progress, plan, `cancel_requested`) | M5 |
@@ -1251,8 +1261,8 @@ Conventions match Phase 2:
 | GET | `/api/v1/plans/{plan_id}` | 200 plan with its tool invocations | M5 |
 
 Results are read through the existing `GET /api/v1/analyses/{analysis_id}`.
-There is no second results API. The analysis list and detail responses gain
-`origin` and `conversation_id` (M3, additive).
+There is no second results API. The analysis list and detail responses include
+`origin` and `conversation_id` (M3.4, additive; implemented).
 
 ```json
 // POST /conversations/{id}/messages

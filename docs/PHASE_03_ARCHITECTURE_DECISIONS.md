@@ -9,7 +9,8 @@ are complete and merged into `main`. The M3.1 review (2026-12-19) approved
 revisions to some of them: they are listed in §3.1 and marked "Revised in M3.1"
 where they apply. The database design is in
 [PHASE_03_M3_1_DESIGN.md](PHASE_03_M3_1_DESIGN.md). M3.2 (database
-foundation) and M3.3 (persistence services) are implemented; M3.4 onwards is not.
+foundation), M3.3 (persistence services) and M3.4 (conversation API) are
+implemented; M4 onwards is not.
 §5 lists what is still open.
 
 ---
@@ -690,6 +691,18 @@ Details are in the M3.1 design, §3.6, §6 and §7.
 | M3.3-8 | `LOCAL_GUEST_ID` is `00000000-0000-4000-8000-000000000001` | Fixed for the private phases; not the nil UUID, which marks the global budget |
 | M3.3-9 | No conversation renaming; the title comes from the first message | Not needed in Phase 3 |
 | M3.3-10 | Stored plan: objective up to 500 characters, 10 steps and 128 KiB; structure only | Dataset checks belong to the M4 validator and run again before each step |
+
+### 3.3 Decisions approved for M3.4
+
+Details are in the M3.1 design, §15, and the final contracts in
+[API_SPECIFICATION.md](API_SPECIFICATION.md).
+
+| # | Decision | Why |
+|---|---|---|
+| M3.4-1 | Only create, list, get, delete and the message list. Sending messages, turn status, cancellation, plans and clarification answers stay in M5 | A turn accepted without the runner would block the conversation until its lease expired |
+| M3.4-2 | Frontend types are updated in the frontend milestone (M6), not in M3.4 | No frontend changes in M3.4; the new analysis fields are additive |
+| M3.4-3 | A deletion refused by a running turn returns 409 `{"detail": "...", "turn_id": "..."}` | The client can poll or cancel that turn; `detail` stays a string as everywhere else |
+| M3.4-4 | Responses leave out the raw state, leases, owner ids, fingerprints, client message ids, provider and model; the pending clarification and last-plan summary come in M5 | Internal columns are not part of the contract |
 
 ---
 

@@ -9,8 +9,13 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.api.v1.router import api_router
 from app.config import get_settings
 from app.database import dispose_engine
-from app.exceptions import pool_timeout_handler, unhandled_exception_handler
+from app.exceptions import (
+    pool_timeout_handler,
+    turn_in_progress_handler,
+    unhandled_exception_handler,
+)
 from app.logging_config import configure_logging
+from app.services.conversation.errors import TurnInProgressError
 from app.services.llm.factory import close_shared_http_client, settle_pending_usage
 
 configure_logging()
@@ -56,6 +61,7 @@ def create_app() -> FastAPI:
     )
 
     app.add_exception_handler(PoolTimeoutError, pool_timeout_handler)
+    app.add_exception_handler(TurnInProgressError, turn_in_progress_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
     app.include_router(api_router)
 

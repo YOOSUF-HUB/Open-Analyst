@@ -1,9 +1,10 @@
 """
 UTC normalisation for timestamps exposed by the API.
 
-Every API timestamp is serialised in UTC (``...+00:00``), whatever time zone
-the database session reported it in.  Converting with ``astimezone`` keeps
-the instant: ``10:00+05:30`` becomes ``04:30+00:00``.
+Every timestamp in a response model is serialised in UTC (Pydantic writes it
+with a ``Z`` suffix), whatever time zone the database session reported it in.
+Converting with ``astimezone`` keeps the instant: ``10:00+05:30`` becomes
+``04:30+00:00``.
 
 Naive datetimes are rejected rather than assumed to be UTC.  On PostgreSQL
 (``timestamptz``) the driver always returns aware values, so a naive value

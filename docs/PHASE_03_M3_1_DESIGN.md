@@ -4,8 +4,10 @@
 > decided (§13). The correction closes a provenance gap in `tool_invocations`
 > (§3.9). **M3.2 is implemented** (§12): engine, handlers, models and migration
 > `d5e6f7a8b9c0`. **M3.3 is implemented** (§14): the persistence services and the
-> stored budget, with no migration. §3.6, §6 and §7 describe them as built. The
-> API (M3.4) has not started. §1 describes the code as it was before M3.2.
+> stored budget, with no migration. §3.6, §6 and §7 describe them as built.
+> **M3.4 is implemented** (§15): the five conversation endpoints and the
+> analysis response fields, with no migration. §1 describes the code as it was
+> before M3.2.
 
 Builds on [phases/PHASE_03.md](phases/PHASE_03.md) §7 and
 [PHASE_03_ARCHITECTURE_DECISIONS.md](PHASE_03_ARCHITECTURE_DECISIONS.md)
@@ -984,7 +986,7 @@ M1 defines M3 as one milestone. Proposed split:
 |---|---|
 | **M3.2 Database foundation** | Engine and pool with settings; dataset and readiness handlers to `def`; models; the migration; schema, cascade and pool tests |
 | **M3.3 Persistence services** (§14) | `ownership.py`; `services/conversation`; turn operations (accept, claim, cancel, finalise, recover); provenance in `submit_analysis`; PostgreSQL budget ledger; concurrency tests |
-| M3.4 Conversation API | Create, list, get, delete and message list, all working with the provider disabled; new fields in analysis responses and frontend types; documentation sync |
+| M3.4 Conversation API (§15) | Create, list, get, delete and message list, all working with the provider disabled; new fields in analysis responses; documentation sync. The frontend types move to the frontend milestone (M6) |
 
 The turn runner and the message, answer and cancel endpoints stay in M5.
 
@@ -1092,10 +1094,48 @@ These carry out the decisions above:
 
 **Left for later milestones:**
 
-- M3.4 and M5 call `find_replay` before checking the provider.
+- M5 calls `find_replay` before checking the provider. (M3.4 accepts no
+  messages.)
 - M5 must check, under the conversation lock, that a clarification is still
   pending before it accepts answers to it.
 - The limits of §4.5 for candidate values and cited cells come with the code
   that builds those payloads (M4 and M5).
 - Until Phase 7, the existing analysis endpoints show assistant records without
   an ownership check.
+
+---
+
+## 15. M3.4 implementation notes
+
+| File | Contents |
+|---|---|
+| `app/api/v1/dependencies.py` | `get_owner`: the request's `OwnerContext` (always `LOCAL_GUEST_ID` until Phase 7) |
+| `app/api/v1/routes/conversations.py` | The five endpoints. Plain `def` handlers; typed errors mapped to 404, 400 and 422 |
+| `app/schemas/conversation.py` | Response models built from the service views |
+| `app/exceptions.py` | `TurnInProgressError` → 409 `{"detail", "turn_id"}`, for every route |
+| `app/schemas/analysis.py`, `services/analysis/records.py` | `origin` and `conversation_id` in analysis responses |
+
+Decisions approved for M3.4 (recorded in the decisions file, §3.3):
+
+- **Scope.** Only create, list, get, delete and the message list. Sending
+  messages, turn status, cancellation, plans and clarification answers stay in
+  M5: `accept_turn` creates a running turn, and without the runner it would
+  block the conversation until its lease expired.
+- **Frontend types** are updated in the frontend milestone (M6). The new
+  analysis fields are additive, so the current frontend is unaffected.
+- **409 body:** `{"detail": "...", "turn_id": "..."}`. `detail` stays a string.
+- **Not exposed:** the raw `state`, leases, owner ids, fingerprints and client
+  message ids, provider and model. The pending clarification and last-plan
+  summary arrive with the turn runner in M5.
+
+Behaviour worth knowing:
+
+- `GET /conversations/{id}` can write: it recovers an expired turn first
+  (§6.4). The list never writes.
+- A missing conversation and another owner's conversation give the same 404,
+  and the dataset check is separate (§4.3).
+- Creating a conversation is not idempotent; an empty duplicate can be deleted.
+- No conversation service changed. The only service change is in the analysis
+  record service (`services/analysis/records.py`), which now fills `origin` and
+  `conversation_id` in analysis responses. No migration and no dependency were
+  added.
